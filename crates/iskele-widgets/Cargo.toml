@@ -9,6 +9,7 @@ description = "Non-AI desktop widget backends for iskele (clock, weather, sysinf
 
 [dependencies]
 iskele-core.workspace = true
+chrono.workspace = true
 
 [lints]
 workspace = true
