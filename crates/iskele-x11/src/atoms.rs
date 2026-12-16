@@ -1,0 +1,40 @@
+#![allow(clippy::pub_underscore_fields)]
+//! Interned ICCCM and EWMH X11 atoms.
+
+x11rb::atom_manager! {
+    pub Atoms: AtomsCookie {
+        WM_CLASS,
+        WM_NAME,
+        WM_STATE,
+        WM_CHANGE_STATE,
+        UTF8_STRING,
+        CARDINAL,
+        _NET_CLIENT_LIST,
+        _NET_ACTIVE_WINDOW,
+        _NET_WORKAREA,
+        _NET_SHOWING_DESKTOP,
+        _NET_CLOSE_WINDOW,
+        _NET_CURRENT_DESKTOP,
+        _NET_WM_NAME,
+        _NET_WM_PID,
+        _NET_WM_STATE,
+        _NET_WM_STATE_HIDDEN,
+        _NET_WM_STATE_MAXIMIZED_VERT,
+        _NET_WM_STATE_MAXIMIZED_HORZ,
+        _NET_WM_STATE_FULLSCREEN,
+        _NET_WM_STATE_DEMANDS_ATTENTION,
+        _NET_WM_STATE_SKIP_TASKBAR,
+        _NET_WM_STATE_STICKY,
+        _NET_WM_STATE_ABOVE,
+        _NET_WM_STATE_SKIP_PAGER,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_DOCK,
+        _NET_WM_WINDOW_TYPE_DESKTOP,
+        _NET_WM_WINDOW_TYPE_NORMAL,
+        _NET_WM_WINDOW_TYPE_DIALOG,
+        _NET_WM_STRUT,
+        _NET_WM_STRUT_PARTIAL,
+        _NET_WM_DESKTOP,
+        _GTK_APPLICATION_ID,
+    }
+}

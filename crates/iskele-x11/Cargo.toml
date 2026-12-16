@@ -8,7 +8,10 @@ repository.workspace = true
 description = "X11 EWMH, strut, XShape, XRandR, XComposite preview, and Cinnamon panel integration for iskele"
 
 [dependencies]
+dirs.workspace = true
 iskele-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 x11rb.workspace = true
 
