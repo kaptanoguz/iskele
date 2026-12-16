@@ -1,0 +1,17 @@
+{
+  "results": [
+    {
+      "id": 745044,
+      "name": "Istanbul",
+      "latitude": 41.01384,
+      "longitude": 28.94966,
+      "elevation": 39.0,
+      "feature_code": "PPLA",
+      "country_code": "TR",
+      "admin1": "Istanbul",
+      "timezone": "Europe/Istanbul",
+      "country": "Turkey"
+    }
+  ],
+  "generationtime_ms": 0.41
+}

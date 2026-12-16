@@ -7,6 +7,21 @@ license.workspace = true
 repository.workspace = true
 description = "Non-AI desktop widget backends for iskele (clock, weather, sysinfo, media, D-Bus, audio, screenshot)"
 
+# Open-Meteo dependencies stay in their own tables so this diff does not share a
+# hunk with the `[dependencies]` line the clock PR edits, or with the unix target
+# table the sysinfo PR appends after `[lints]`.
+[dependencies.dirs]
+workspace = true
+
+[dependencies.serde]
+workspace = true
+
+[dependencies.serde_json]
+workspace = true
+
+[dependencies.ureq]
+version = "3"
+
 [dependencies]
 iskele-core.workspace = true
 
