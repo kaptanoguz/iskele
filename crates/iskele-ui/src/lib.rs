@@ -2,8 +2,19 @@
 //!
 //! Owned by **Antigravity** (see `WORKSPLIT.md`).
 
+pub mod dock;
+pub mod flyouts;
+pub mod launcher;
+pub mod theme_runtime;
+pub mod top_strip;
+pub mod wallpaper;
+pub mod widget_worker;
+pub mod widgets_bar;
+
+use gtk4::glib;
 use gtk4::prelude::*;
 use iskele_core::{IskeleConfig, Result};
+use std::time::Duration;
 use tracing::info;
 
 /// Application launch mode selected by CLI flags.
@@ -14,31 +25,39 @@ pub enum LaunchMode {
 }
 
 /// Runs the GTK4 application for İskele.
-pub fn run_dock_app(config: &IskeleConfig, mode: LaunchMode) -> Result<i32> {
+pub fn run_dock_app(
+    config: &IskeleConfig,
+    mode: LaunchMode,
+    smoke_test_ms: Option<u64>,
+) -> Result<i32> {
     let app = gtk4::Application::builder()
         .application_id("io.github.kaptanoguz.iskele")
         .build();
 
     let cfg_clone = config.clone();
-    app.connect_activate(move |app| match mode {
-        LaunchMode::SettingsOnly => {
-            let win = iskele_settings_ui::build_settings_window(app, cfg_clone.clone());
-            win.present();
+    app.connect_activate(move |app| {
+        match mode {
+            LaunchMode::SettingsOnly => {
+                let _theme = theme_runtime::ThemeRuntime::install(&cfg_clone.appearance);
+                let win = iskele_settings_ui::build_settings_window(app, cfg_clone.clone());
+                win.present();
+            }
+            LaunchMode::Dock => {
+                info!(
+                    position = ?cfg_clone.position,
+                    x11_backend = iskele_x11::x11_backend_name(),
+                    "activating iskele dock shell"
+                );
+                dock::activate_dock_shell(app, &cfg_clone);
+            }
         }
-        LaunchMode::Dock => {
-            info!(
-                position = ?cfg_clone.position,
-                x11_backend = iskele_x11::x11_backend_name(),
-                "activating iskele dock shell"
-            );
-            let win = gtk4::ApplicationWindow::builder()
-                .application(app)
-                .title("İskele")
-                .default_width(600)
-                .default_height(84)
-                .decorated(false)
-                .build();
-            win.present();
+
+        if let Some(ms) = smoke_test_ms {
+            let app_quit = app.clone();
+            glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+                info!(ms, "smoke test timer elapsed; exiting cleanly");
+                app_quit.quit();
+            });
         }
     });
 
