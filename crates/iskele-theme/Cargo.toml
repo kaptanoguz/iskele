@@ -8,7 +8,11 @@ repository.workspace = true
 description = "Built-in themes, design tokens, custom theme loader, and GTK4 CSS generator for iskele"
 
 [dependencies]
+dirs.workspace = true
 iskele-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true
