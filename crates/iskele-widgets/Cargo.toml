@@ -1,3 +1,12 @@
+# `zbus` sits above `[package]` so this hunk does not meet the weather PR's
+# dependency tables, the `chrono` line the clock PR inserts under
+# `[dependencies]`, or the unix `libc` table the sysinfo PR appends after
+# `[lints]`. `tokio` stays off so `zbus::block_on` uses zbus's own runtime.
+[dependencies.zbus]
+version = "6.6.0"
+default-features = false
+features = ["default-rt", "proxy"]
+
 [package]
 name = "iskele-widgets"
 version.workspace = true
