@@ -145,14 +145,17 @@ fn icon_name(name: &str, is_dir: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, FileTimes};
+    use std::fs;
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
 
     fn stamp(path: &std::path::Path, secs: i64) {
         let modified = UNIX_EPOCH + Duration::from_secs(secs.unsigned_abs());
-        fs::set_times(path, FileTimes::new().set_modified(modified)).expect("mtime");
+        fs::File::open(path)
+            .expect("open")
+            .set_modified(modified)
+            .expect("mtime");
     }
 
     #[test]

@@ -1,12 +1,3 @@
-# `zbus` sits above `[package]` so this hunk does not meet the weather PR's
-# dependency tables, the `chrono` line the clock PR inserts under
-# `[dependencies]`, or the unix `libc` table the sysinfo PR appends after
-# `[lints]`. `tokio` stays off so `zbus::block_on` uses zbus's own runtime.
-[dependencies.zbus]
-version = "6.6.0"
-default-features = false
-features = ["default-rt", "proxy"]
-
 [package]
 name = "iskele-widgets"
 version.workspace = true
@@ -16,27 +7,18 @@ license.workspace = true
 repository.workspace = true
 description = "Non-AI desktop widget backends for iskele (clock, weather, sysinfo, media, D-Bus, audio, screenshot)"
 
-# Open-Meteo dependencies stay in their own tables so this diff does not share a
-# hunk with the `[dependencies]` line the clock PR edits, or with the unix target
-# table the sysinfo PR appends after `[lints]`.
-[dependencies.dirs]
-workspace = true
-
-[dependencies.serde]
-workspace = true
-
-[dependencies.serde_json]
-workspace = true
-
-[dependencies.ureq]
-version = "3"
-
 [dependencies]
-iskele-core.workspace = true
 chrono.workspace = true
-
-[lints]
-workspace = true
+dirs.workspace = true
+iskele-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq = "3"
+# `tokio` stays off so `zbus::block_on` uses zbus's own runtime.
+zbus = { version = "6.6.0", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[lints]
+workspace = true
