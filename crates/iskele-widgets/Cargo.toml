@@ -1,0 +1,14 @@
+[package]
+name = "iskele-widgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Non-AI desktop widget backends for iskele (clock, weather, sysinfo, media, D-Bus, audio, screenshot)"
+
+[dependencies]
+iskele-core.workspace = true
+
+[lints]
+workspace = true

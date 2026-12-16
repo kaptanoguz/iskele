@@ -1,0 +1,22 @@
+[package]
+name = "iskele-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Main binary entrypoint for the iskele Cinnamon X11 dock"
+
+[[bin]]
+name = "iskele"
+path = "src/main.rs"
+
+[dependencies]
+iskele-core.workspace = true
+iskele-ui.workspace = true
+iskele-x11.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

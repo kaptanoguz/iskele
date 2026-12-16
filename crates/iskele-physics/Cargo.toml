@@ -1,0 +1,14 @@
+[package]
+name = "iskele-physics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Magnification curves, spring physics, and dock layout mathematics for iskele"
+
+[dependencies]
+iskele-core.workspace = true
+
+[lints]
+workspace = true

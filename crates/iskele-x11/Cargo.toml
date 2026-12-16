@@ -1,0 +1,16 @@
+[package]
+name = "iskele-x11"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "X11 EWMH, strut, XShape, XRandR, XComposite preview, and Cinnamon panel integration for iskele"
+
+[dependencies]
+iskele-core.workspace = true
+tracing.workspace = true
+x11rb.workspace = true
+
+[lints]
+workspace = true

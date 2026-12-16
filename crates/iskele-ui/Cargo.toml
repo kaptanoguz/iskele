@@ -1,0 +1,23 @@
+[package]
+name = "iskele-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "GTK4 + gdk4-x11 floating dock surface, flyouts, previews, and top strip for iskele"
+
+[dependencies]
+gdk4-x11.workspace = true
+gtk4.workspace = true
+iskele-core.workspace = true
+iskele-desktop.workspace = true
+iskele-physics.workspace = true
+iskele-settings-ui.workspace = true
+iskele-theme.workspace = true
+iskele-widgets.workspace = true
+iskele-x11.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

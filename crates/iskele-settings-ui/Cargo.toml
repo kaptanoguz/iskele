@@ -1,0 +1,16 @@
+[package]
+name = "iskele-settings-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone GTK4 settings window for iskele"
+
+[dependencies]
+gtk4.workspace = true
+iskele-core.workspace = true
+iskele-theme.workspace = true
+
+[lints]
+workspace = true
