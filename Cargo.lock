@@ -625,6 +625,7 @@ name = "iskele-widgets"
 version = "0.1.0"
 dependencies = [
  "iskele-core",
+ "libc",
 ]
 
 [[package]]
