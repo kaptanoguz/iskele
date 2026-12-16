@@ -57,7 +57,7 @@ mod tests {
     #[test]
     fn empty_registry_returns_not_found() {
         let mut reg = WidgetRegistry::new();
-        assert!(reg.registered_ids().is_empty());
+        assert_eq!(reg.registered_ids(), []);
         assert!(reg.poll(WidgetId::Clock).is_err());
     }
 }

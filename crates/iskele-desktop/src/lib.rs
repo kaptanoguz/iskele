@@ -47,6 +47,6 @@ mod tests {
     fn empty_repository_refresh_succeeds() {
         let mut repo = LocalDesktopRepository::default();
         repo.refresh().expect("refresh");
-        assert!(repo.apps().is_empty());
+        assert_eq!(repo.apps(), []);
     }
 }
