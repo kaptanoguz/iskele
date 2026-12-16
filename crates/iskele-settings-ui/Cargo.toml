@@ -12,5 +12,13 @@ gtk4.workspace = true
 iskele-core.workspace = true
 iskele-theme.workspace = true
 
+[dev-dependencies]
+gtk4.workspace = true
+iskele-core.workspace = true
+
+[[test]]
+name = "window_builds"
+harness = false
+
 [lints]
 workspace = true
