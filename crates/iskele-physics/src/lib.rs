@@ -1,11 +1,22 @@
 //! Magnification curves, spring physics, and layout math for İskele.
 //!
 //! Owned by **Grok Build** (see `WORKSPLIT.md`). Implements
-//! [`iskele_core::MagnificationEngine`].
+//! [`iskele_core::MagnificationEngine`] and pure helpers for multi-monitor
+//! dock placement, IntelliHide, and launch/attention bounce.
+//!
+//! This crate is pure Rust: no GTK, X11, D-Bus, or network I/O.
+
+mod bounce;
+mod curve;
+mod geom;
+mod spring;
+
+pub use bounce::bounce_offset;
+pub use curve::SEPARATOR_WIDTH;
+pub use geom::{dock_bounds, intellihide_should_hide};
 
 use iskele_core::{
-    DockLayoutOutput, IconSlotInput, IconSlotLayout, MagnificationConfig, MagnificationEngine,
-    SpringState,
+    DockLayoutOutput, IconSlotInput, MagnificationConfig, MagnificationEngine, SpringState,
 };
 
 /// Baseline magnification and spring engine.
@@ -16,65 +27,41 @@ impl MagnificationEngine for DefaultMagnificationEngine {
     fn compute_layout(
         &self,
         slots: &[IconSlotInput],
-        _pointer_main: Option<f64>,
+        pointer_main: Option<f64>,
         spacing: f64,
         padding_main: f64,
         padding_cross: f64,
-        _config: &MagnificationConfig,
+        config: &MagnificationConfig,
     ) -> DockLayoutOutput {
-        let mut cursor = padding_main;
-        let mut max_size = 0.0_f64;
-        let mut out = Vec::with_capacity(slots.len());
-
-        for (idx, slot) in slots.iter().enumerate() {
-            let width = if slot.is_separator {
-                2.0
-            } else {
-                slot.base_size
-            };
-            max_size = max_size.max(width);
-            let center_main = cursor + width * 0.5;
-            out.push(IconSlotLayout {
-                id: slot.id.clone(),
-                center_main,
-                offset_cross: 0.0,
-                size: width,
-                scale: 1.0,
-            });
-            cursor += width;
-            if idx + 1 < slots.len() {
-                cursor += spacing;
-            }
-        }
-
-        DockLayoutOutput {
-            total_length: cursor + padding_main,
-            cross_size: max_size + padding_cross * 2.0,
-            slots: out,
-        }
+        curve::compute_layout(
+            slots,
+            pointer_main,
+            spacing,
+            padding_main,
+            padding_cross,
+            config,
+        )
     }
 
     fn step_spring(
         &self,
-        _state: SpringState,
+        state: SpringState,
         target: f64,
-        _dt_secs: f64,
-        _stiffness: f64,
-        _damping: f64,
+        dt_secs: f64,
+        stiffness: f64,
+        damping: f64,
     ) -> SpringState {
-        SpringState {
-            value: target,
-            velocity: 0.0,
-        }
+        spring::step_spring(state, target, dt_secs, stiffness, damping)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::DefaultMagnificationEngine;
+    use iskele_core::{IconSlotInput, MagnificationConfig, MagnificationEngine, SpringState};
 
     #[test]
-    fn baseline_layout_preserves_slot_count() {
+    fn engine_trait_preserves_slot_count_and_steps_spring() {
         let engine = DefaultMagnificationEngine;
         let slots = vec![
             IconSlotInput {
@@ -98,5 +85,19 @@ mod tests {
         );
         assert_eq!(layout.slots.len(), 2);
         assert!(layout.total_length > 0.0);
+
+        let stepped = engine.step_spring(
+            SpringState {
+                value: 0.0,
+                velocity: 0.0,
+            },
+            10.0,
+            1.0 / 60.0,
+            320.0,
+            1.0,
+        );
+        assert!(stepped.value.is_finite());
+        assert!(stepped.value > 0.0);
+        assert!(stepped.value < 10.0);
     }
 }
