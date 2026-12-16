@@ -212,7 +212,7 @@ mod tests {
         let parsed = parse_gsettings_list("['1:true', '2:false']");
         assert_eq!(parsed, vec!["1:true", "2:false"]);
         assert_eq!(format_gsettings_list(&parsed), "['1:true', '2:false']");
-        assert!(parse_gsettings_list("@as []").is_empty());
+        assert_eq!(parse_gsettings_list("@as []"), Vec::<String>::new());
         assert_eq!(format_gsettings_list(&[]), "@as []");
     }
 
@@ -227,7 +227,7 @@ mod tests {
         assert_eq!(next, vec!["1:false", "2:true"]);
 
         let top_ids = panel_ids_at_edge(&enabled, DockPosition::Left);
-        assert!(top_ids.is_empty());
+        assert_eq!(top_ids, Vec::<String>::new());
         assert_eq!(compute_hidden_autohide_entries(&current, &top_ids), current);
     }
 }

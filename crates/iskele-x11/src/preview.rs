@@ -156,6 +156,6 @@ mod tests {
     fn handles_zero_and_short_buffers_safely() {
         let empty = bgra_to_rgba_scaled(&[], 10, 10, 100, 100);
         assert_eq!(empty.width, 0);
-        assert!(empty.rgba.is_empty());
+        assert_eq!(empty.rgba, Vec::<u8>::new());
     }
 }

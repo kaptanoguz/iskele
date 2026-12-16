@@ -710,7 +710,6 @@ dependencies = [
 name = "iskele-core"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "dirs",
  "serde",
  "serde_json",
@@ -790,8 +789,10 @@ dependencies = [
 name = "iskele-x11"
 version = "0.1.0"
 dependencies = [
+ "dirs",
  "iskele-core",
- "tracing",
+ "serde",
+ "serde_json",
  "x11rb",
 ]
 
