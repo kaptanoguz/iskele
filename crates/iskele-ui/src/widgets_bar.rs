@@ -10,6 +10,7 @@ use std::rc::Rc;
 /// Interactive container holding widget chips driven by [`WidgetWorker`].
 pub struct WidgetsBar {
     container: gtk4::Box,
+    flyout_position: gtk4::PositionType,
     chips: Vec<(
         WidgetPlacement,
         gtk4::Button,
@@ -23,6 +24,7 @@ impl WidgetsBar {
     pub fn new(
         placements: &[WidgetPlacement],
         orientation: gtk4::Orientation,
+        flyout_position: gtk4::PositionType,
         worker: &Rc<WidgetWorker>,
     ) -> Self {
         let container = gtk4::Box::builder()
@@ -33,6 +35,7 @@ impl WidgetsBar {
             .build();
         let mut bar = Self {
             container,
+            flyout_position,
             chips: Vec::new(),
         };
         bar.set_placements(placements, worker);
@@ -41,6 +44,10 @@ impl WidgetsBar {
 
     pub fn widget(&self) -> &gtk4::Box {
         &self.container
+    }
+
+    pub fn set_flyout_position(&mut self, position: gtk4::PositionType) {
+        self.flyout_position = position;
     }
 
     /// Rebuilds the chip widgets when `WidgetPlacement` configuration changes.
@@ -84,9 +91,10 @@ impl WidgetsBar {
 
             let wid = placement.id;
             let worker_click = Rc::clone(worker);
+            let pos = self.flyout_position;
             btn.connect_clicked(move |b| {
                 let snaps = worker_click.snapshot_map();
-                show_widget_flyout(b, wid, &snaps, &worker_click);
+                show_widget_flyout(b, None, pos, wid, &snaps, &worker_click);
             });
 
             self.container.append(&btn);

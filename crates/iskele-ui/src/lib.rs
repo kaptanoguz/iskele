@@ -11,6 +11,7 @@ pub mod wallpaper;
 pub mod widget_worker;
 pub mod widgets_bar;
 
+use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use iskele_core::{IskeleConfig, Result};
@@ -30,12 +31,22 @@ pub fn run_dock_app(
     mode: LaunchMode,
     smoke_test_ms: Option<u64>,
 ) -> Result<i32> {
+    let flags = if smoke_test_ms.is_some() {
+        gio::ApplicationFlags::NON_UNIQUE
+    } else {
+        gio::ApplicationFlags::FLAGS_NONE
+    };
     let app = gtk4::Application::builder()
         .application_id("io.github.kaptanoguz.iskele")
+        .flags(flags)
         .build();
 
     let cfg_clone = config.clone();
     app.connect_activate(move |app| {
+        if let Some(existing) = app.windows().first() {
+            existing.present();
+            return;
+        }
         match mode {
             LaunchMode::SettingsOnly => {
                 let _theme = theme_runtime::ThemeRuntime::install(&cfg_clone.appearance);

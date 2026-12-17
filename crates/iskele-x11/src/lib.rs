@@ -17,8 +17,8 @@ use monitors::map_x11_err;
 use std::process::Command;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    Atom, ClientMessageData, ClientMessageEvent, ConnectionExt as XprotoExt, EventMask, InputFocus,
-    Screen, Window,
+    Atom, ClientMessageData, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as XprotoExt,
+    EventMask, Screen, StackMode, Window,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -100,6 +100,39 @@ impl X11Shell {
         strut::configure_dock_window(&self.conn, &self.atoms, dock_window)
     }
 
+    /// Requests `_NET_WM_STATE_ABOVE` + `_NET_WM_STATE_STICKY` via EWMH client message and raises the dock.
+    pub fn raise_dock_window(&self, dock_window: WindowId) -> Result<()> {
+        // _NET_WM_STATE_ADD = 1
+        let _ = self.send_root_client_message(
+            dock_window.0,
+            self.atoms._NET_WM_STATE,
+            [
+                1,
+                self.atoms._NET_WM_STATE_ABOVE,
+                self.atoms._NET_WM_STATE_STICKY,
+                2,
+                0,
+            ],
+        );
+        let _ = self.send_root_client_message(
+            dock_window.0,
+            self.atoms._NET_WM_STATE,
+            [
+                1,
+                self.atoms._NET_WM_STATE_SKIP_TASKBAR,
+                self.atoms._NET_WM_STATE_SKIP_PAGER,
+                2,
+                0,
+            ],
+        );
+        let _ = self.conn.configure_window(
+            dock_window.0,
+            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+        );
+        let _ = self.conn.flush();
+        Ok(())
+    }
+
     /// Moves and resizes an X11 window in global root coordinates.
     pub fn move_resize_window(&self, window: WindowId, rect: Rect) -> Result<()> {
         strut::move_resize_window(&self.conn, window, rect)
@@ -146,12 +179,7 @@ impl DockShell for X11Shell {
             window.0,
             self.atoms._NET_ACTIVE_WINDOW,
             [2, x11rb::CURRENT_TIME, 0, 0, 0],
-        )?;
-        let _ = self
-            .conn
-            .set_input_focus(InputFocus::POINTER_ROOT, window.0, x11rb::CURRENT_TIME);
-        let _ = self.conn.flush();
-        Ok(())
+        )
     }
 
     fn minimize_window(&self, window: WindowId) -> Result<()> {

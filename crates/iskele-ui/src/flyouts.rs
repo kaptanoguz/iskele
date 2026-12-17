@@ -15,10 +15,18 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
-fn styled_popover(anchor: &impl IsA<gtk4::Widget>) -> (gtk4::Popover, gtk4::Box) {
+fn styled_popover(
+    anchor: &impl IsA<gtk4::Widget>,
+    pointing_to: Option<gdk::Rectangle>,
+    position: gtk4::PositionType,
+) -> (gtk4::Popover, gtk4::Box) {
     let pop = gtk4::Popover::builder().has_arrow(false).build();
     pop.add_css_class("iskele-popover");
     pop.set_parent(anchor);
+    pop.set_position(position);
+    if let Some(rect) = pointing_to {
+        pop.set_pointing_to(Some(&rect));
+    }
 
     let card = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -51,6 +59,8 @@ fn styled_popover(anchor: &impl IsA<gtk4::Widget>) -> (gtk4::Popover, gtk4::Box)
 /// Shows live `XComposite` window thumbnails for a running dock item.
 pub fn show_window_previews(
     anchor: &impl IsA<gtk4::Widget>,
+    pointing_to: Option<gdk::Rectangle>,
+    position: gtk4::PositionType,
     title: &str,
     windows: &[WindowInfo],
     shell: &Rc<X11Shell>,
@@ -58,7 +68,7 @@ pub fn show_window_previews(
     if windows.is_empty() {
         return;
     }
-    let (pop, inner) = styled_popover(anchor);
+    let (pop, inner) = styled_popover(anchor, pointing_to, position);
 
     let header = gtk4::Label::builder().label(title).xalign(0.0).build();
     header.add_css_class("iskele-flyout-title");
@@ -164,6 +174,8 @@ pub struct AppMenuCallbacks {
 /// Shows an app's Jump List (`[Desktop Action]`, recent files, windows, and pin/reorder controls).
 pub fn show_app_jump_list(
     anchor: &impl IsA<gtk4::Widget>,
+    pointing_to: Option<gdk::Rectangle>,
+    position: gtk4::PositionType,
     slot_id: &str,
     app: Option<&DesktopApp>,
     windows: &[WindowInfo],
@@ -172,7 +184,7 @@ pub fn show_app_jump_list(
     shell: &Rc<X11Shell>,
     callbacks: AppMenuCallbacks,
 ) {
-    let (pop, inner) = styled_popover(anchor);
+    let (pop, inner) = styled_popover(anchor, pointing_to, position);
 
     let title = app.map_or_else(
         || {
@@ -316,11 +328,13 @@ pub fn show_app_jump_list(
 /// Shows a Folder Stack popover listing directory entries.
 pub fn show_folder_stack(
     anchor: &impl IsA<gtk4::Widget>,
+    pointing_to: Option<gdk::Rectangle>,
+    position: gtk4::PositionType,
     label: &str,
     path: &Path,
     view_mode: FolderStackViewMode,
 ) {
-    let (pop, inner) = styled_popover(anchor);
+    let (pop, inner) = styled_popover(anchor, pointing_to, position);
     let header = gtk4::Label::builder().label(label).xalign(0.0).build();
     header.add_css_class("iskele-flyout-title");
     inner.append(&header);
@@ -372,11 +386,13 @@ pub fn show_folder_stack(
 /// Shows an App Group popover containing grouped `.desktop` launchers.
 pub fn show_app_group(
     anchor: &impl IsA<gtk4::Widget>,
+    pointing_to: Option<gdk::Rectangle>,
+    position: gtk4::PositionType,
     label: &str,
     desktop_ids: &[String],
     repo: &impl DesktopRepository,
 ) {
-    let (pop, inner) = styled_popover(anchor);
+    let (pop, inner) = styled_popover(anchor, pointing_to, position);
     let header = gtk4::Label::builder().label(label).xalign(0.0).build();
     header.add_css_class("iskele-flyout-title");
     inner.append(&header);
@@ -398,8 +414,12 @@ pub fn show_app_group(
 }
 
 /// Shows the Trash popover with item count, size, Open Trash, and Empty Trash.
-pub fn show_trash_popover(anchor: &impl IsA<gtk4::Widget>) {
-    let (pop, inner) = styled_popover(anchor);
+pub fn show_trash_popover(
+    anchor: &impl IsA<gtk4::Widget>,
+    pointing_to: Option<gdk::Rectangle>,
+    position: gtk4::PositionType,
+) {
+    let (pop, inner) = styled_popover(anchor, pointing_to, position);
     let trash = FreedesktopTrash::default();
     let state = trash.state().unwrap_or_default();
 
@@ -448,11 +468,13 @@ pub fn show_trash_popover(anchor: &impl IsA<gtk4::Widget>) {
 /// Shows a widget's interactive flyout popover.
 pub fn show_widget_flyout<S: std::hash::BuildHasher>(
     anchor: &impl IsA<gtk4::Widget>,
+    pointing_to: Option<gdk::Rectangle>,
+    position: gtk4::PositionType,
     widget_id: WidgetId,
     snapshots: &HashMap<WidgetId, WidgetSnapshot, S>,
     worker: &Rc<WidgetWorker>,
 ) {
-    let (pop, inner) = styled_popover(anchor);
+    let (pop, inner) = styled_popover(anchor, pointing_to, position);
     inner.set_width_request(270);
 
     match widget_id {
@@ -503,11 +525,13 @@ pub fn show_widget_flyout<S: std::hash::BuildHasher>(
 /// Shows the dock background context menu (Settings, Refresh Apps, Restore Panel, Quit).
 pub fn show_dock_context_menu(
     anchor: &impl IsA<gtk4::Widget>,
+    pointing_to: Option<gdk::Rectangle>,
+    position: gtk4::PositionType,
     on_settings: Rc<dyn Fn()>,
     on_refresh_apps: Rc<dyn Fn()>,
     on_quit: Rc<dyn Fn()>,
 ) {
-    let (pop, inner) = styled_popover(anchor);
+    let (pop, inner) = styled_popover(anchor, pointing_to, position);
     add_title(&inner, "İskele Dock");
 
     let settings_btn = gtk4::Button::with_label("Dock Settings…");

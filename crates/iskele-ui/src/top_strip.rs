@@ -33,16 +33,19 @@ impl TopStripWindow {
         let left_bar = WidgetsBar::new(
             &placements_for(&config.left_widgets, false),
             gtk4::Orientation::Horizontal,
+            gtk4::PositionType::Bottom,
             worker,
         );
         let center_bar = WidgetsBar::new(
             &placements_for(&config.center_widgets, true),
             gtk4::Orientation::Horizontal,
+            gtk4::PositionType::Bottom,
             worker,
         );
         let right_bar = WidgetsBar::new(
             &placements_for(&config.right_widgets, false),
             gtk4::Orientation::Horizontal,
+            gtk4::PositionType::Bottom,
             worker,
         );
 
@@ -82,21 +85,7 @@ impl TopStripWindow {
         let height_u32 = config.height_px.max(24);
         let shell_clone = Rc::clone(shell);
         window.connect_realize(move |win| {
-            if let Some(surface) = win.surface()
-                && let Ok(x11_surf) = surface.downcast::<X11Surface>()
-                && let Ok(xid) = u32::try_from(x11_surf.xid())
-            {
-                let wid = WindowId(xid);
-                let _ = shell_clone.configure_dock_window(wid);
-                let rect = Rect {
-                    x: mon_clone.geometry.x,
-                    y: mon_clone.geometry.y,
-                    width: mon_clone.geometry.width,
-                    height: height_u32,
-                };
-                let _ = shell_clone.move_resize_window(wid, rect);
-                let _ = shell_clone.set_top_strip_strut(wid, &mon_clone, height_u32);
-            }
+            sync_top_strip_x11(win, &shell_clone, &mon_clone, height_u32);
         });
 
         let strip = Self {
@@ -141,20 +130,8 @@ impl TopStripWindow {
         }
 
         self.set_visible(config.enabled);
-        if config.enabled
-            && let Some(surface) = self.window.surface()
-            && let Ok(x11_surf) = surface.downcast::<X11Surface>()
-            && let Ok(xid) = u32::try_from(x11_surf.xid())
-        {
-            let wid = WindowId(xid);
-            let rect = Rect {
-                x: monitor.geometry.x,
-                y: monitor.geometry.y,
-                width: monitor.geometry.width,
-                height: self.height_px,
-            };
-            let _ = shell.move_resize_window(wid, rect);
-            let _ = shell.set_top_strip_strut(wid, monitor, self.height_px);
+        if config.enabled {
+            sync_top_strip_x11(&self.window, shell, monitor, self.height_px);
         }
     }
 
@@ -165,6 +142,36 @@ impl TopStripWindow {
         self.left_bar.update_snapshots(snapshots);
         self.center_bar.update_snapshots(snapshots);
         self.right_bar.update_snapshots(snapshots);
+    }
+}
+
+fn sync_top_strip_x11(
+    win: &gtk4::ApplicationWindow,
+    shell: &X11Shell,
+    monitor: &MonitorInfo,
+    logical_height_px: u32,
+) {
+    let scale = win.scale_factor().max(1);
+    let scale_u32 = u32::try_from(scale).unwrap_or(1);
+    let logical_w = (i32::try_from(monitor.geometry.width).unwrap_or(1280) / scale).max(200);
+    let logical_h = i32::try_from(logical_height_px).unwrap_or(30);
+    win.set_default_size(logical_w, logical_h);
+
+    if let Some(surface) = win.surface()
+        && let Ok(x11_surf) = surface.downcast::<X11Surface>()
+        && let Ok(xid) = u32::try_from(x11_surf.xid())
+    {
+        let wid = WindowId(xid);
+        let phys_height = logical_height_px.saturating_mul(scale_u32);
+        let _ = shell.configure_dock_window(wid);
+        let rect = Rect {
+            x: monitor.geometry.x,
+            y: monitor.geometry.y,
+            width: monitor.geometry.width,
+            height: phys_height,
+        };
+        let _ = shell.move_resize_window(wid, rect);
+        let _ = shell.set_top_strip_strut(wid, monitor, phys_height);
     }
 }
 
