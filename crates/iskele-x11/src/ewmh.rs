@@ -75,6 +75,14 @@ pub fn diff_windows(prev: &[WindowInfo], next: &[WindowInfo]) -> Vec<WindowEvent
     events
 }
 
+/// Returns `true` if a window on `win_desktop` belongs to `current_desktop` (or is sticky/unspecified).
+pub fn is_on_current_workspace(win_desktop: Option<u32>, current_desktop: Option<u32>) -> bool {
+    match (win_desktop, current_desktop) {
+        (None | Some(0xFFFF_FFFF), _) | (_, None) => true,
+        (Some(wd), Some(cd)) => wd == cd,
+    }
+}
+
 /// Live X11/EWMH [`WindowTracker`] backed by `x11rb`.
 pub struct X11WindowTracker {
     conn: RustConnection,
@@ -82,8 +90,10 @@ pub struct X11WindowTracker {
     root: Window,
     atoms: Atoms,
     windows: Vec<WindowInfo>,
+    current_workspace_windows: Vec<WindowInfo>,
     monitors: Vec<MonitorInfo>,
     active_window: Option<WindowId>,
+    current_desktop: Option<u32>,
     showing_desktop: bool,
 }
 
@@ -118,15 +128,35 @@ impl X11WindowTracker {
             root,
             atoms,
             windows: Vec::new(),
+            current_workspace_windows: Vec::new(),
             monitors: Vec::new(),
             active_window: None,
+            current_desktop: None,
             showing_desktop: false,
         };
         tracker.monitors = query_monitors(&tracker.conn, tracker.screen(), &tracker.atoms)?;
         tracker.active_window = tracker.read_active_window();
+        tracker.current_desktop = tracker.read_current_desktop();
         tracker.showing_desktop = tracker.read_showing_desktop();
-        tracker.windows = tracker.read_all_windows();
+        let (all, ws) = tracker.read_all_windows();
+        tracker.windows = all;
+        tracker.current_workspace_windows = ws;
         Ok(tracker)
+    }
+
+    /// Returns tracked windows visible on the active EWMH virtual desktop (or sticky).
+    pub fn current_workspace_windows(&self) -> Vec<WindowInfo> {
+        self.current_workspace_windows.clone()
+    }
+
+    fn read_current_desktop(&self) -> Option<u32> {
+        self.read_u32_list(
+            self.root,
+            self.atoms._NET_CURRENT_DESKTOP,
+            Atom::from(AtomEnum::CARDINAL),
+        )
+        .into_iter()
+        .next()
     }
 
     fn screen(&self) -> &Screen {
@@ -268,6 +298,10 @@ impl X11WindowTracker {
                 |r| parse_wm_class(&r.value),
             );
 
+        if wm_class.eq_ignore_ascii_case("iskele") || wm_class.eq_ignore_ascii_case("plank") {
+            return None;
+        }
+
         let pid = self
             .read_u32_list(win, self.atoms._NET_WM_PID, Atom::from(AtomEnum::CARDINAL))
             .into_iter()
@@ -316,21 +350,35 @@ impl X11WindowTracker {
         })
     }
 
-    fn read_all_windows(&self) -> Vec<WindowInfo> {
+    fn read_all_windows(&self) -> (Vec<WindowInfo>, Vec<WindowInfo>) {
         let active = self.active_window;
-        let mut out = Vec::new();
+        let cur_desk = self.current_desktop;
+        let mut all = Vec::new();
+        let mut on_ws = Vec::new();
         for win in self.read_client_list() {
             if let Some(info) = self.read_window_info(win, active) {
-                // Subscribe to property changes so title/state updates appear on poll.
+                // Subscribe to property & configure changes so move/resize/title updates fire immediately.
                 let _ = self.conn.change_window_attributes(
                     win,
-                    &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+                    &ChangeWindowAttributesAux::new()
+                        .event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY),
                 );
-                out.push(info);
+                let win_desk = self
+                    .read_u32_list(
+                        win,
+                        self.atoms._NET_WM_DESKTOP,
+                        Atom::from(AtomEnum::CARDINAL),
+                    )
+                    .into_iter()
+                    .next();
+                if is_on_current_workspace(win_desk, cur_desk) {
+                    on_ws.push(info.clone());
+                }
+                all.push(info);
             }
         }
         let _ = self.conn.flush();
-        out
+        (all, on_ws)
     }
 }
 
@@ -365,6 +413,9 @@ impl WindowTracker for X11WindowTracker {
                             need_windows = true;
                         } else if prop.atom == self.atoms._NET_ACTIVE_WINDOW {
                             need_active = true;
+                            need_windows = true;
+                        } else if prop.atom == self.atoms._NET_CURRENT_DESKTOP {
+                            self.current_desktop = self.read_current_desktop();
                             need_windows = true;
                         } else if prop.atom == self.atoms._NET_SHOWING_DESKTOP {
                             need_desktop = true;
@@ -408,9 +459,10 @@ impl WindowTracker for X11WindowTracker {
             }
         }
         if need_windows {
-            let next_windows = self.read_all_windows();
+            let (next_windows, next_ws) = self.read_all_windows();
             events.extend(diff_windows(&self.windows, &next_windows));
             self.windows = next_windows;
+            self.current_workspace_windows = next_ws;
         }
         Ok(events)
     }
@@ -477,5 +529,13 @@ mod tests {
         assert!(events.contains(&WindowEvent::Closed(WindowId(2))));
         assert!(events.contains(&WindowEvent::Opened(sample_window(3, "New"))));
         assert!(events.contains(&WindowEvent::Updated(sample_window(1, "Tab B"))));
+    }
+
+    #[test]
+    fn checks_workspace_visibility() {
+        assert!(is_on_current_workspace(Some(0), Some(0)));
+        assert!(!is_on_current_workspace(Some(1), Some(0)));
+        assert!(is_on_current_workspace(Some(0xFFFF_FFFF), Some(2)));
+        assert!(is_on_current_workspace(None, Some(0)));
     }
 }

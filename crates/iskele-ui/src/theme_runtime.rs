@@ -16,16 +16,17 @@ window.iskele-window {
 }
 
 .iskele-chip {
-    background-color: alpha(@iskele_flyout_bg, 0.45);
-    border: 1px solid @iskele_dock_border;
-    border-radius: 12px;
-    padding: 4px 10px;
+    background-color: alpha(@iskele_text_primary, 0.08);
+    border: none;
+    border-radius: 10px;
+    padding: 4px 9px;
     color: @iskele_text_primary;
     font-size: 12px;
+    box-shadow: none;
 }
 
 .iskele-chip:hover {
-    background-color: alpha(@iskele_accent, 0.25);
+    background-color: alpha(@iskele_accent, 0.22);
 }
 
 .iskele-chip-accent {

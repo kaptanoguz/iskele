@@ -19,9 +19,9 @@ use gtk4::prelude::*;
 use iskele_core::config::{default_config_path, save_config};
 use iskele_core::{
     DesktopApp, DesktopRepository, DockLayoutOutput, DockPosition, DockShell, FolderStackViewMode,
-    GlassMode, HideMode, IconResolver, IconSlotInput, IskeleConfig, MagnificationEngine,
-    MonitorInfo, MultiMonitorMode, PinnedItem, Rect, SpringState, TrashService, WindowId,
-    WindowInfo, WindowTracker,
+    GlassMode, HideMode, IconResolver, IconSlotInput, IskeleConfig, MagnificationConfig,
+    MagnificationEngine, MonitorInfo, MultiMonitorMode, PinnedItem, Rect, SpringState,
+    TrashService, WindowId, WindowInfo, WindowTracker,
 };
 use iskele_desktop::{FreedesktopIconResolver, FreedesktopTrash, LocalDesktopRepository};
 use iskele_physics::{
@@ -40,7 +40,10 @@ use tracing::{info, warn};
 
 const ICON_AREA_PADDING_X: f64 = 16.0;
 const EXTRA_LIFT_HEADROOM: f64 = 44.0;
-const WIDGET_DIVIDER_GAP: f64 = 16.0;
+const WIDGET_DIVIDER_GAP: f64 = 12.0;
+const HIDE_STIFFNESS: f64 = 650.0;
+const HIDE_DAMPING: f64 = 1.0;
+const LEAVE_GRACE_MS: u64 = 250;
 
 #[derive(Clone)]
 enum DockItemKind {
@@ -136,6 +139,23 @@ impl IconCache {
     }
 }
 
+struct PackedSlot {
+    center_main: f64,
+    width: f64,
+    lift: f64,
+}
+
+struct PackedDock {
+    pill_x: f64,
+    pill_y: f64,
+    pill_w: f64,
+    pill_h: f64,
+    icons_len: f64,
+    slots: Vec<PackedSlot>,
+    widget_x: i32,
+    widget_y: i32,
+}
+
 struct SharedState {
     config: IskeleConfig,
     desktop_repo: LocalDesktopRepository,
@@ -148,6 +168,7 @@ struct SharedState {
     shell: Rc<X11Shell>,
     worker: Rc<WidgetWorker>,
     windows: Vec<WindowInfo>,
+    workspace_windows: Vec<WindowInfo>,
     monitors: Vec<MonitorInfo>,
     slots: Vec<DockSlotModel>,
     springs: HashMap<String, SpringState>,
@@ -155,14 +176,32 @@ struct SharedState {
     pointer_local: Option<(f64, f64)>,
     hovered_slot_id: Option<String>,
     dock_hidden: bool,
+    leave_grace_started: Option<Instant>,
     last_hide_spring: SpringState,
+    last_frame_us: Option<i64>,
     last_dock_rect: Rect,
     last_pill_height_logical: f64,
-    last_widgets_reserve: f64,
+    last_widgets_w: f64,
+    last_widgets_h: f64,
+    last_anchor_pos: (i32, i32),
+    last_shape_hidden: Option<bool>,
     scale_factor: i32,
     last_monitor: Option<MonitorInfo>,
     top_strip: Option<TopStripWindow>,
     settings_win: Option<gtk4::ApplicationWindow>,
+}
+
+/// Normalizes `(stiffness, damping_ratio)` so legacy raw damping values (e.g. `26.0`)
+/// map cleanly onto the `ζ ~ 1.0` critically-damped range expected by `iskele-physics`.
+pub fn effective_spring_params(cfg: &MagnificationConfig) -> (f64, f64) {
+    let stiffness = cfg.spring_stiffness.clamp(120.0, 1200.0);
+    let damping = if cfg.spring_damping > 2.5 {
+        // Legacy configs stored raw c ≈ 2*sqrt(k) (e.g. 26.0); convert to damping ratio ζ.
+        (cfg.spring_damping / (2.0 * stiffness.sqrt())).clamp(0.85, 1.15)
+    } else {
+        cfg.spring_damping.clamp(0.5, 1.8)
+    };
+    (stiffness, damping)
 }
 
 /// Runs the live floating dock and optional top strip inside `app`.
@@ -191,6 +230,10 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
         .as_ref()
         .and_then(|t| t.windows().ok())
         .unwrap_or_default();
+    let workspace_windows = tracker.as_ref().map_or_else(
+        || windows.clone(),
+        X11WindowTracker::current_workspace_windows,
+    );
 
     let mut desktop_repo = LocalDesktopRepository::default();
     if let Err(err) = desktop_repo.refresh() {
@@ -223,21 +266,31 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
         shell: Rc::clone(&shell),
         worker: Rc::clone(&worker),
         windows,
+        workspace_windows,
         monitors,
         slots: Vec::new(),
         springs: HashMap::new(),
         bounce_times: HashMap::new(),
         pointer_local: None,
         hovered_slot_id: None,
-        dock_hidden: false,
+        dock_hidden: initial_config.hide_mode == HideMode::AutoHide,
+        leave_grace_started: None,
         last_hide_spring: SpringState {
-            value: 0.0,
+            value: if initial_config.hide_mode == HideMode::AutoHide {
+                1.0
+            } else {
+                0.0
+            },
             velocity: 0.0,
         },
+        last_frame_us: None,
         last_dock_rect: Rect::default(),
         last_pill_height_logical: initial_config.geometry.icon_size
             + initial_config.geometry.padding_cross * 2.0,
-        last_widgets_reserve: 0.0,
+        last_widgets_w: 0.0,
+        last_widgets_h: 0.0,
+        last_anchor_pos: (-1, -1),
+        last_shape_hidden: None,
         scale_factor: 1,
         last_monitor: Some(primary_monitor),
         top_strip,
@@ -261,12 +314,11 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
         &worker,
     )));
 
+    // Position widget chips explicitly via margin_start/margin_top so they move in lockstep with the pill.
     let anchor_box = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
-        .halign(gtk4::Align::End)
-        .valign(gtk4::Align::End)
-        .margin_end(14)
-        .margin_bottom(16)
+        .halign(gtk4::Align::Start)
+        .valign(gtk4::Align::Start)
         .build();
     anchor_box.append(widgets_bar.borrow().widget());
 
@@ -354,7 +406,10 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
     motion.connect_motion(move |_ctrl, x, y| {
         let mut st = st_move.borrow_mut();
         st.pointer_local = Some((x, y));
-        let hit = hit_test_slot(&st, x, y).map(|s| s.id);
+        st.leave_grace_started = None;
+        let win_w = f64::from(da_move.width().max(1));
+        let win_h = f64::from(da_move.height().max(1));
+        let hit = hit_test_slot(&st, win_w, win_h, x, y).map(|s| s.id);
         if hit != st.hovered_slot_id {
             st.hovered_slot_id = hit;
         }
@@ -386,7 +441,9 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
     let da_mclick = drawing_area.clone();
     middle_click.connect_pressed(move |_g, _n, x, y| {
         let mut st = st_mclick.borrow_mut();
-        let Some(slot) = hit_test_slot(&st, x, y) else {
+        let win_w = f64::from(da_mclick.width().max(1));
+        let win_h = f64::from(da_mclick.height().max(1));
+        let Some(slot) = hit_test_slot(&st, win_w, win_h, x, y) else {
             return;
         };
         let desktop_id = match &slot.kind {
@@ -469,29 +526,83 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
     });
     drawing_area.add_controller(drop_target);
 
-    // Animation tick (~60 FPS when hovered/bouncing/hiding).
+    // VSync frame-clock animation callback (~60/90Hz synchronized with monitor refresh).
     let st_anim = Rc::clone(&state);
-    let da_anim = drawing_area.clone();
+    let win_anim = dock_window.clone();
     let ab_anim = anchor_box.clone();
-    glib::timeout_add_local(Duration::from_millis(16), move || {
+    let wb_anim = Rc::clone(&widgets_bar);
+    drawing_area.add_tick_callback(move |da, clock| {
+        let now_us = clock.frame_time();
         let mut st = st_anim.borrow_mut();
-        if step_animations(&mut st, 0.016) {
-            let vis = (1.0 - st.last_hide_spring.value).clamp(0.0, 1.0);
-            ab_anim.set_opacity(vis);
-            ab_anim.set_visible(vis > 0.15);
-            da_anim.queue_draw();
+        let dt = st.last_frame_us.map_or(1.0 / 60.0, |prev| {
+            let delta = (now_us.saturating_sub(prev)) as f64 / 1_000_000.0;
+            delta.clamp(0.001, 0.05)
+        });
+        st.last_frame_us = Some(now_us);
+
+        let win_w = f64::from(da.width().max(1));
+        let win_h = f64::from(da.height().max(1));
+        let dirty = step_animations(&mut st, dt, win_w, win_h);
+
+        let vis = (1.0 - st.last_hide_spring.value).clamp(0.0, 1.0);
+        ab_anim.set_opacity(vis);
+        ab_anim.set_visible(vis > 0.04);
+
+        // Sync lockstep widget position and XShape click-through when slide completes.
+        if dirty {
+            let packed = pack_sprung_slots(&st, win_w, win_h, st.last_widgets_w);
+            sync_anchor_box_position(&mut st, &packed, &ab_anim);
+            da.queue_draw();
         }
+        let shape_hidden = st.dock_hidden && st.last_hide_spring.value > 0.9;
+        if st.last_shape_hidden != Some(shape_hidden)
+            && let Some(xid) = window_xid(&win_anim)
+        {
+            update_input_shape(&st, xid, &wb_anim.borrow(), win_w, win_h);
+            st.last_shape_hidden = Some(shape_hidden);
+        }
+
         glib::ControlFlow::Continue
     });
 
-    // Periodic X11 EWMH + intellihide + widget UI refresh (~120ms).
-    let st_poll = Rc::clone(&state);
-    let win_poll = dock_window.clone();
-    let da_poll = drawing_area.clone();
-    let wb_poll = Rc::clone(&widgets_bar);
-    let ab_poll = anchor_box.clone();
-    glib::timeout_add_local(Duration::from_millis(120), move || {
-        poll_tick(&win_poll, &da_poll, &st_poll, &wb_poll, &ab_poll);
+    // Responsive 30ms X11 EWMH + edge-hover / IntelliHide visibility check.
+    let st_vis = Rc::clone(&state);
+    let win_vis = dock_window.clone();
+    let da_vis = drawing_area.clone();
+    let wb_vis = Rc::clone(&widgets_bar);
+    let ab_vis = anchor_box.clone();
+    glib::timeout_add_local(Duration::from_millis(30), move || {
+        poll_visibility(&win_vis, &da_vis, &st_vis, &wb_vis, &ab_vis);
+        glib::ControlFlow::Continue
+    });
+
+    // Periodic widget chip text refresh (~250ms).
+    let st_widgets = Rc::clone(&state);
+    let win_widgets = dock_window.clone();
+    let da_widgets = drawing_area.clone();
+    let wb_widgets = Rc::clone(&widgets_bar);
+    let ab_widgets = anchor_box.clone();
+    glib::timeout_add_local(Duration::from_millis(250), move || {
+        let mut st = st_widgets.borrow_mut();
+        let snaps = st.worker.snapshot_map();
+        wb_widgets.borrow().update_snapshots(&snaps);
+        if let Some(strip) = &st.top_strip {
+            strip.update_snapshots(&snaps);
+        }
+        let (w_new, h_new) = measure_widgets(&wb_widgets.borrow(), st.config.position);
+        if ((w_new - st.last_widgets_w).abs() > 2.0 || (h_new - st.last_widgets_h).abs() > 2.0)
+            && let Some(xid) = window_xid(&win_widgets)
+        {
+            sync_window_geometry(
+                &win_widgets,
+                xid,
+                &mut st,
+                &wb_widgets.borrow(),
+                &da_widgets,
+                &ab_widgets,
+            );
+            da_widgets.queue_draw();
+        }
         glib::ControlFlow::Continue
     });
 
@@ -780,7 +891,6 @@ fn rebuild_slots(st: &mut SharedState) {
         }
     }
 
-    // Running apps appear cleanly after leading launchers/pinned apps and before trailing utilities.
     let mut running_slots = Vec::new();
     let mut running_matched: Vec<(String, Vec<WindowInfo>)> = grouped_windows.into_iter().collect();
     running_matched.sort_by(|a, b| a.0.cmp(&b.0));
@@ -875,7 +985,7 @@ fn rebuild_slots(st: &mut SharedState) {
     st.slots = slots;
 }
 
-fn compute_layout_with_pointer(st: &SharedState, pointer_main: Option<f64>) -> DockLayoutOutput {
+fn compute_target_layout(st: &SharedState, pointer_pill_main: Option<f64>) -> DockLayoutOutput {
     let inputs: Vec<IconSlotInput> = st
         .slots
         .iter()
@@ -892,7 +1002,7 @@ fn compute_layout_with_pointer(st: &SharedState, pointer_main: Option<f64>) -> D
 
     DefaultMagnificationEngine.compute_layout(
         &inputs,
-        pointer_main,
+        pointer_pill_main,
         st.config.geometry.icon_spacing,
         st.config.geometry.padding_main,
         st.config.geometry.padding_cross,
@@ -900,27 +1010,133 @@ fn compute_layout_with_pointer(st: &SharedState, pointer_main: Option<f64>) -> D
     )
 }
 
-fn compute_layout_for(st: &SharedState) -> DockLayoutOutput {
-    let pointer_main = st.pointer_local.map(|(px, py)| match st.config.position {
-        DockPosition::Bottom => px,
-        DockPosition::Left | DockPosition::Right => py,
-    });
-    compute_layout_with_pointer(st, pointer_main)
-}
+/// Packs slots in lockstep with their current sprung `scale` values and centers the
+/// unified pill (icons + inline widgets) horizontally inside `(win_w, win_h)`.
+fn pack_sprung_slots(st: &SharedState, win_w: f64, win_h: f64, widget_w: f64) -> PackedDock {
+    let base = st.config.geometry.icon_size;
+    let spacing = st.config.geometry.icon_spacing;
+    let pad_main = st.config.geometry.padding_main;
+    let pad_cross = st.config.geometry.padding_cross;
 
-fn widgets_reserve_px(bar: &WidgetsBar, position: DockPosition) -> f64 {
-    let w = bar.widget();
-    let (_, nat, _, _) = w.measure(
-        match position {
-            DockPosition::Bottom => gtk4::Orientation::Horizontal,
-            DockPosition::Left | DockPosition::Right => gtk4::Orientation::Vertical,
-        },
-        -1,
-    );
-    if nat > 0 {
-        f64::from(nat) + WIDGET_DIVIDER_GAP + 14.0
+    // Constant pill height — never jumps vertically when icons magnify.
+    let pill_h = base + pad_cross * 2.0;
+
+    let mut cursor = pad_main;
+    let mut local_slots = Vec::with_capacity(st.slots.len());
+    for (idx, slot) in st.slots.iter().enumerate() {
+        let scale = if slot.is_separator {
+            1.0
+        } else {
+            st.springs
+                .get(&slot.id)
+                .map_or(1.0, |sp| sp.value.clamp(0.8, 2.5))
+        };
+        let width = if slot.is_separator {
+            SEPARATOR_WIDTH
+        } else {
+            base * scale
+        };
+        let lift = if slot.is_separator || !st.config.animations.hover_lift {
+            0.0
+        } else {
+            ((scale - 1.0) * base * 0.5).max(0.0)
+        };
+        let center_local = cursor + width * 0.5;
+        local_slots.push((center_local, width, lift));
+        cursor += width;
+        if idx + 1 < st.slots.len() {
+            cursor += spacing;
+        }
+    }
+    let icons_len = cursor + pad_main;
+
+    let widget_section_w = if widget_w > 0.0 {
+        widget_w + WIDGET_DIVIDER_GAP + 14.0
     } else {
         0.0
+    };
+
+    let (pill_x, pill_y, pill_w, pill_draw_h) = match st.config.position {
+        DockPosition::Bottom => {
+            let pw = (icons_len + widget_section_w).min(win_w);
+            let px = ((win_w - pw) * 0.5).max(0.0);
+            let py = (win_h - pill_h).max(0.0);
+            (px, py, pw, pill_h)
+        }
+        DockPosition::Left => {
+            let ph = (icons_len + widget_section_w).min(win_h);
+            let py = ((win_h - ph) * 0.5).max(0.0);
+            (0.0, py, pill_h.min(win_w), ph)
+        }
+        DockPosition::Right => {
+            let ph = (icons_len + widget_section_w).min(win_h);
+            let py = ((win_h - ph) * 0.5).max(0.0);
+            ((win_w - pill_h).max(0.0), py, pill_h.min(win_w), ph)
+        }
+    };
+
+    let pill_origin_main = match st.config.position {
+        DockPosition::Bottom => pill_x,
+        DockPosition::Left | DockPosition::Right => pill_y,
+    };
+
+    let slots = local_slots
+        .into_iter()
+        .map(|(center_local, width, lift)| PackedSlot {
+            center_main: pill_origin_main + center_local,
+            width,
+            lift,
+        })
+        .collect();
+
+    let hide_progress = st.last_hide_spring.value;
+    let (hide_dx, hide_dy) = match st.config.position {
+        DockPosition::Bottom => (0.0, hide_progress * (win_h * 0.98)),
+        DockPosition::Left => (-hide_progress * (win_w * 0.98), 0.0),
+        DockPosition::Right => (hide_progress * (win_w * 0.98), 0.0),
+    };
+
+    let (widget_x, widget_y) = match st.config.position {
+        DockPosition::Bottom => {
+            let wx = pill_x + icons_len + WIDGET_DIVIDER_GAP * 0.5;
+            let wh = st.last_widgets_h.max(26.0);
+            let wy = pill_y + (pill_h - wh) * 0.5 + hide_dy;
+            (wx.round() as i32, wy.round() as i32)
+        }
+        DockPosition::Left | DockPosition::Right => {
+            let wx = pill_x + (pill_h - st.last_widgets_w.max(26.0)) * 0.5 + hide_dx;
+            let wy = pill_y + icons_len + WIDGET_DIVIDER_GAP * 0.5;
+            (wx.round() as i32, wy.round() as i32)
+        }
+    };
+
+    PackedDock {
+        pill_x,
+        pill_y,
+        pill_w,
+        pill_h: pill_draw_h,
+        icons_len,
+        slots,
+        widget_x,
+        widget_y,
+    }
+}
+
+fn measure_widgets(bar: &WidgetsBar, _position: DockPosition) -> (f64, f64) {
+    let w = bar.widget();
+    let (_, nat_w, _, _) = w.measure(gtk4::Orientation::Horizontal, -1);
+    let (_, nat_h, _, _) = w.measure(gtk4::Orientation::Vertical, -1);
+    let mw = if nat_w > 0 { f64::from(nat_w) } else { 0.0 };
+    let mh = if nat_h > 0 { f64::from(nat_h) } else { 0.0 };
+    (mw, mh)
+}
+
+fn sync_anchor_box_position(st: &mut SharedState, packed: &PackedDock, anchor_box: &gtk4::Box) {
+    let pos = (packed.widget_x.max(0), packed.widget_y.max(0));
+    if st.last_anchor_pos != pos {
+        anchor_box.set_margin_start(pos.0);
+        anchor_box.set_margin_top(pos.1);
+        st.last_anchor_pos = pos;
     }
 }
 
@@ -939,32 +1155,41 @@ fn sync_window_geometry(
     st.scale_factor = scale;
     let scale_f = f64::from(scale);
 
-    let rest_layout = compute_layout_with_pointer(st, None);
+    let rest_layout = compute_target_layout(st, None);
     let mag_extra = if st.config.magnification.enabled && !st.slots.is_empty() {
-        (st.config.geometry.icon_size * (st.config.magnification.max_scale - 1.0)).max(0.0) * 1.4
+        (st.config.geometry.icon_size * (st.config.magnification.max_scale - 1.0)).max(0.0) * 2.2
     } else {
         0.0
     };
-    let widget_extra = widgets_reserve_px(bar, st.config.position);
-    st.last_widgets_reserve = widget_extra;
+    let (widget_w, widget_h) = measure_widgets(bar, st.config.position);
+    st.last_widgets_w = widget_w;
+    st.last_widgets_h = widget_h;
+    let widget_reserve = if widget_w > 0.0 {
+        match st.config.position {
+            DockPosition::Bottom => widget_w + WIDGET_DIVIDER_GAP + 14.0,
+            DockPosition::Left | DockPosition::Right => widget_h + WIDGET_DIVIDER_GAP + 14.0,
+        }
+    } else {
+        0.0
+    };
 
     let mon_logical_main = match st.config.position {
         DockPosition::Bottom => f64::from(monitor.geometry.width) / scale_f,
         DockPosition::Left | DockPosition::Right => f64::from(monitor.geometry.height) / scale_f,
     };
-    let main_len = (rest_layout.total_length + mag_extra + widget_extra + ICON_AREA_PADDING_X)
+    let main_len = (rest_layout.total_length + mag_extra + widget_reserve + ICON_AREA_PADDING_X)
         .max(180.0)
         .min((mon_logical_main - 24.0).max(240.0));
 
-    let pill_h = rest_layout.cross_size;
+    let pill_h = st.config.geometry.icon_size + st.config.geometry.padding_cross * 2.0;
     st.last_pill_height_logical = pill_h;
     let cross_size = pill_h + EXTRA_LIFT_HEADROOM;
 
-    let logical_w = main_len.ceil() as i32;
-    let logical_h = cross_size.ceil() as i32;
+    let logical_main = main_len.ceil() as i32;
+    let logical_cross = cross_size.ceil() as i32;
     let (win_logical_w, win_logical_h) = match st.config.position {
-        DockPosition::Bottom => (logical_w, logical_h),
-        DockPosition::Left | DockPosition::Right => (logical_h, logical_w),
+        DockPosition::Bottom => (logical_main, logical_cross),
+        DockPosition::Left | DockPosition::Right => (logical_cross, logical_main),
     };
 
     da.set_content_width(win_logical_w);
@@ -972,37 +1197,16 @@ fn sync_window_geometry(
     win.set_default_size(win_logical_w, win_logical_h);
     win.set_size_request(win_logical_w, win_logical_h);
 
-    // Center the widget chips vertically inside the glass pill (not across the headroom).
-    let chip_margin_v = ((pill_h - 28.0) * 0.5).max(8.0).round() as i32;
-    match st.config.position {
-        DockPosition::Bottom => {
-            anchor_box.set_halign(gtk4::Align::End);
-            anchor_box.set_valign(gtk4::Align::End);
-            anchor_box.set_margin_end(14);
-            anchor_box.set_margin_bottom(chip_margin_v);
-            anchor_box.set_margin_start(0);
-            anchor_box.set_margin_top(0);
-        }
-        DockPosition::Left => {
-            anchor_box.set_halign(gtk4::Align::Start);
-            anchor_box.set_valign(gtk4::Align::End);
-            anchor_box.set_margin_start(chip_margin_v);
-            anchor_box.set_margin_bottom(14);
-            anchor_box.set_margin_end(0);
-            anchor_box.set_margin_top(0);
-        }
-        DockPosition::Right => {
-            anchor_box.set_halign(gtk4::Align::End);
-            anchor_box.set_valign(gtk4::Align::End);
-            anchor_box.set_margin_end(chip_margin_v);
-            anchor_box.set_margin_bottom(14);
-            anchor_box.set_margin_start(0);
-            anchor_box.set_margin_top(0);
-        }
-    }
+    let packed = pack_sprung_slots(
+        st,
+        f64::from(win_logical_w),
+        f64::from(win_logical_h),
+        widget_w,
+    );
+    sync_anchor_box_position(st, &packed, anchor_box);
 
-    let phys_main = f64::from(logical_w * scale);
-    let phys_cross = f64::from(logical_h * scale);
+    let phys_main = f64::from(logical_main * scale);
+    let phys_cross = f64::from(logical_cross * scale);
     let phys_margin = st.config.geometry.margin_edge.saturating_mul(scale);
 
     let rect = dock_bounds(
@@ -1016,7 +1220,11 @@ fn sync_window_geometry(
 
     let _ = st.shell.move_resize_window(xid, rect);
 
-    let thickness = if st.config.geometry.reserve_strut && !st.dock_hidden {
+    // Reserve strut ONLY in AlwaysVisible mode; AutoHide/IntelliHide never shrink window work-area.
+    let thickness = if st.config.hide_mode == HideMode::AlwaysVisible
+        && st.config.geometry.reserve_strut
+        && !st.dock_hidden
+    {
         let pill_phys = (pill_h.round() as i32).saturating_mul(scale);
         u32::try_from(pill_phys.saturating_add(phys_margin.max(0))).unwrap_or(0)
     } else {
@@ -1026,54 +1234,90 @@ fn sync_window_geometry(
         .shell
         .set_dock_strut(xid, &monitor, st.config.position, thickness);
 
-    // Restrict XShape input region: pill + icon lift zone when visible, thin edge strip when hidden.
-    let input_rect = if st.dock_hidden {
-        let strip = u32::try_from(6 * scale).unwrap_or(6);
-        match st.config.position {
-            DockPosition::Bottom => Rect {
-                x: 0,
-                y: i32::try_from(rect.height.saturating_sub(strip)).unwrap_or(0),
-                width: rect.width,
-                height: strip,
-            },
-            DockPosition::Left => Rect {
-                x: 0,
-                y: 0,
-                width: strip,
-                height: rect.height,
-            },
-            DockPosition::Right => Rect {
-                x: i32::try_from(rect.width.saturating_sub(strip)).unwrap_or(0),
-                y: 0,
-                width: strip,
-                height: rect.height,
-            },
-        }
+    update_input_shape(
+        st,
+        xid,
+        bar,
+        f64::from(win_logical_w),
+        f64::from(win_logical_h),
+    );
+}
+
+fn update_input_shape(st: &SharedState, xid: WindowId, bar: &WidgetsBar, win_w: f64, win_h: f64) {
+    if st.dock_hidden && st.last_hide_spring.value > 0.9 {
+        // Empty input shape makes the hidden dock 100% click-through; edge reveal uses root pointer polling.
+        let _ = st.shell.set_input_rects(xid, &[]);
+        return;
+    }
+
+    let (widget_w, _) = measure_widgets(bar, st.config.position);
+    let packed = pack_sprung_slots(st, win_w, win_h, widget_w);
+    let scale = f64::from(st.scale_factor.max(1));
+
+    let pad_top = if st.hovered_slot_id.is_some() {
+        26.0
     } else {
-        Rect {
-            x: 0,
-            y: 0,
-            width: rect.width,
-            height: rect.height,
-        }
+        8.0
+    };
+    let (rx, ry, rw, rh) = match st.config.position {
+        DockPosition::Bottom => (
+            packed.pill_x,
+            (packed.pill_y - pad_top).max(0.0),
+            packed.pill_w,
+            (win_h - (packed.pill_y - pad_top).max(0.0)).max(1.0),
+        ),
+        DockPosition::Left => (
+            0.0,
+            packed.pill_y,
+            (packed.pill_h + pad_top).min(win_w),
+            packed.pill_h,
+        ),
+        DockPosition::Right => (
+            (packed.pill_x - pad_top).max(0.0),
+            packed.pill_y,
+            (win_w - (packed.pill_x - pad_top).max(0.0)).max(1.0),
+            packed.pill_h,
+        ),
+    };
+
+    let input_rect = Rect {
+        x: (rx * scale).floor() as i32,
+        y: (ry * scale).floor() as i32,
+        width: ((rw * scale).ceil() as u32).max(1),
+        height: ((rh * scale).ceil() as u32).max(1),
     };
     let _ = st.shell.set_input_rects(xid, &[input_rect]);
 }
 
-fn step_animations(st: &mut SharedState, dt: f64) -> bool {
+fn step_animations(st: &mut SharedState, dt: f64, win_w: f64, win_h: f64) -> bool {
     let mut dirty = false;
     let engine = DefaultMagnificationEngine;
-    let layout = compute_layout_for(st);
-    let stiffness = st.config.magnification.spring_stiffness;
-    let damping = st.config.magnification.spring_damping;
+
+    // Compute pointer position relative to the current pill origin for smooth symmetric magnification.
+    let pointer_pill_main = st.pointer_local.map(|(px, py)| {
+        let (widget_w, _) = (st.last_widgets_w, st.last_widgets_h);
+        let packed = pack_sprung_slots(st, win_w, win_h, widget_w);
+        match st.config.position {
+            DockPosition::Bottom => px - packed.pill_x,
+            DockPosition::Left | DockPosition::Right => py - packed.pill_y,
+        }
+    });
+    let layout = compute_target_layout(st, pointer_pill_main);
+    let (stiffness, damping) = effective_spring_params(&st.config.magnification);
 
     for slot in &layout.slots {
         let state = st.springs.entry(slot.id.clone()).or_insert(SpringState {
             value: 1.0,
             velocity: 0.0,
         });
-        let next = engine.step_spring(*state, slot.scale, dt, stiffness, damping);
-        if (next.value - state.value).abs() > 0.002 || next.velocity.abs() > 0.005 {
+        let mut next = engine.step_spring(*state, slot.scale, dt, stiffness, damping);
+        if (next.value - slot.scale).abs() < 0.002 && next.velocity.abs() < 0.01 {
+            next = SpringState {
+                value: slot.scale,
+                velocity: 0.0,
+            };
+        }
+        if (next.value - state.value).abs() > 0.0008 || next.velocity.abs() > 0.003 {
             dirty = true;
         }
         *state = next;
@@ -1087,8 +1331,22 @@ fn step_animations(st: &mut SharedState, dt: f64) -> bool {
     }
 
     let hide_target = if st.dock_hidden { 1.0 } else { 0.0 };
-    let next_hide = engine.step_spring(st.last_hide_spring, hide_target, dt, 260.0, 24.0);
-    if (next_hide.value - st.last_hide_spring.value).abs() > 0.002 {
+    let mut next_hide = engine.step_spring(
+        st.last_hide_spring,
+        hide_target,
+        dt,
+        HIDE_STIFFNESS,
+        HIDE_DAMPING,
+    );
+    if (next_hide.value - hide_target).abs() < 0.004 && next_hide.velocity.abs() < 0.02 {
+        next_hide = SpringState {
+            value: hide_target,
+            velocity: 0.0,
+        };
+    }
+    if (next_hide.value - st.last_hide_spring.value).abs() > 0.001
+        || next_hide.velocity.abs() > 0.003
+    {
         dirty = true;
     }
     st.last_hide_spring = next_hide;
@@ -1102,23 +1360,32 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
     let scale = st.scale_factor.max(1);
     let scale_f = f64::from(scale);
 
-    // Slide offset when AutoHide / IntelliHide hides the dock.
-    let hide_offset = st.last_hide_spring.value * (h * 0.95);
-    if hide_offset > 0.5 {
-        match st.config.position {
-            DockPosition::Bottom => cr.translate(0.0, hide_offset),
-            DockPosition::Left => cr.translate(-hide_offset, 0.0),
-            DockPosition::Right => cr.translate(hide_offset, 0.0),
-        }
+    let (widget_w, widget_h) = measure_widgets(bar, st.config.position);
+    st.last_widgets_w = widget_w;
+    st.last_widgets_h = widget_h;
+    let packed = pack_sprung_slots(st, w, h, widget_w);
+
+    if st.last_hide_spring.value >= 0.98 {
+        return;
     }
 
-    let layout = compute_layout_for(st);
-    let pill_h = layout.cross_size.min(h);
-    let (pill_x, pill_y, pill_w, pill_draw_h) = match st.config.position {
-        DockPosition::Bottom => (0.0, (h - pill_h).max(0.0), w, pill_h),
-        DockPosition::Left => (0.0, 0.0, pill_h.min(w), h),
-        DockPosition::Right => ((w - pill_h).max(0.0), 0.0, pill_h.min(w), h),
+    // Slide entire dock (pill + icons) together with WidgetsBar.
+    let hide_offset_x = match st.config.position {
+        DockPosition::Bottom => 0.0,
+        DockPosition::Left => -st.last_hide_spring.value * (w * 0.98),
+        DockPosition::Right => st.last_hide_spring.value * (w * 0.98),
     };
+    let hide_offset_y = match st.config.position {
+        DockPosition::Bottom => st.last_hide_spring.value * (h * 0.98),
+        DockPosition::Left | DockPosition::Right => 0.0,
+    };
+    cr.save().ok();
+    cr.translate(hide_offset_x, hide_offset_y);
+
+    let pill_x = packed.pill_x;
+    let pill_y = packed.pill_y;
+    let pill_w = packed.pill_w;
+    let pill_draw_h = packed.pill_h;
     let radius = st
         .config
         .geometry
@@ -1180,9 +1447,8 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
     let _ = cr.stroke();
 
     // Subtle divider before widget chips when widgets are present.
-    let widget_reserve = widgets_reserve_px(bar, st.config.position);
-    if widget_reserve > 0.0 && st.config.position == DockPosition::Bottom {
-        let div_x = (w - widget_reserve + 4.0).max(layout.total_length);
+    if widget_w > 0.0 && st.config.position == DockPosition::Bottom {
+        let div_x = pill_x + packed.icons_len;
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
         cr.rectangle(div_x, pill_y + 12.0, 1.0, (pill_draw_h - 24.0).max(8.0));
         let _ = cr.fill();
@@ -1195,25 +1461,21 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
     let mut hovered_tooltip: Option<(String, f64, f64)> = None;
 
     for (idx, slot_model) in st.slots.iter().enumerate() {
-        let Some(slot_layout) = layout.slots.get(idx) else {
+        let Some(pslot) = packed.slots.get(idx) else {
             continue;
         };
-        let slot_scale = st
-            .springs
-            .get(&slot_model.id)
-            .map_or(slot_layout.scale, |sp| sp.value.max(0.8));
 
         if slot_model.is_separator {
             let (sx, sy, sw, sh) = match st.config.position {
                 DockPosition::Bottom => (
-                    slot_layout.center_main - 0.5,
+                    pslot.center_main - 0.5,
                     pill_y + 14.0,
                     1.0,
                     (pill_draw_h - 28.0).max(8.0),
                 ),
                 DockPosition::Left | DockPosition::Right => (
                     pill_x + 14.0,
-                    slot_layout.center_main - 0.5,
+                    pslot.center_main - 0.5,
                     (pill_w - 28.0).max(8.0),
                     1.0,
                 ),
@@ -1224,8 +1486,7 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
             continue;
         }
 
-        let base = st.config.geometry.icon_size;
-        let icon_px = (base * slot_scale).round();
+        let icon_px = pslot.width;
         let bounce = st.bounce_times.get(&slot_model.id).map_or(0.0, |t| {
             if st.config.animations.launch_bounce {
                 bounce_offset(
@@ -1236,24 +1497,19 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
                 0.0
             }
         });
-        let lift = if st.config.animations.hover_lift {
-            slot_layout.offset_cross
-        } else {
-            0.0
-        };
 
         let (ix, iy) = match st.config.position {
             DockPosition::Bottom => (
-                slot_layout.center_main - icon_px * 0.5,
-                h - st.config.geometry.padding_cross - icon_px - lift - bounce,
+                pslot.center_main - icon_px * 0.5,
+                h - st.config.geometry.padding_cross - icon_px - pslot.lift - bounce,
             ),
             DockPosition::Left => (
-                st.config.geometry.padding_cross + lift + bounce,
-                slot_layout.center_main - icon_px * 0.5,
+                st.config.geometry.padding_cross + pslot.lift + bounce,
+                pslot.center_main - icon_px * 0.5,
             ),
             DockPosition::Right => (
-                w - st.config.geometry.padding_cross - icon_px - lift - bounce,
-                slot_layout.center_main - icon_px * 0.5,
+                w - st.config.geometry.padding_cross - icon_px - pslot.lift - bounce,
+                pslot.center_main - icon_px * 0.5,
             ),
         };
 
@@ -1261,6 +1517,7 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
             hovered_tooltip = Some((slot_model.label.clone(), ix + icon_px * 0.5, iy));
         }
 
+        // Load icon at base * max_scale Retina resolution or current logical size; scale smoothly if needed.
         let logical_i32 = icon_px.round() as i32;
         if let Some(pb) = st.icon_cache.get_or_load(
             &slot_model.icon_candidates,
@@ -1293,9 +1550,9 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
             };
             let dot_r = if slot_model.is_active { 3.0 } else { 2.2 };
             let (dx, dy) = match st.config.position {
-                DockPosition::Bottom => (slot_layout.center_main, h - 4.5),
-                DockPosition::Left => (4.5, slot_layout.center_main),
-                DockPosition::Right => (w - 4.5, slot_layout.center_main),
+                DockPosition::Bottom => (pslot.center_main, h - 4.5),
+                DockPosition::Left => (4.5, pslot.center_main),
+                DockPosition::Right => (w - 4.5, pslot.center_main),
             };
             cr.set_source_rgba(ir, ig, ib, ia);
             cr.arc(dx, dy, dot_r, 0.0, std::f64::consts::TAU);
@@ -1311,6 +1568,8 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
     {
         draw_hover_tooltip(cr, &label, cx, icon_top_y - 8.0, w);
     }
+
+    cr.restore().ok();
 }
 
 fn draw_hover_tooltip(cr: &cairo::Context, label: &str, cx: f64, bottom_y: f64, max_w: f64) {
@@ -1396,31 +1655,27 @@ fn parse_hex_rgba(spec: &str) -> Option<(f64, f64, f64, f64)> {
 }
 
 fn slot_pointing_rect(st: &SharedState, da: &gtk4::DrawingArea, x: f64, y: f64) -> gdk::Rectangle {
-    let layout = compute_layout_for(st);
+    let win_w = f64::from(da.width().max(1));
+    let win_h = f64::from(da.height().max(1));
+    let packed = pack_sprung_slots(st, win_w, win_h, st.last_widgets_w);
     let coord = match st.config.position {
         DockPosition::Bottom => x,
         DockPosition::Left | DockPosition::Right => y,
     };
-    for slot_layout in &layout.slots {
-        let half = slot_layout.size * 0.5 + st.config.geometry.icon_spacing * 0.5;
-        if (coord - slot_layout.center_main).abs() <= half {
-            let pill_top = match st.config.position {
-                DockPosition::Bottom => {
-                    (f64::from(da.height()) - st.last_pill_height_logical).max(0.0)
-                }
-                DockPosition::Left | DockPosition::Right => 0.0,
-            };
+    for pslot in &packed.slots {
+        let half = pslot.width * 0.5 + st.config.geometry.icon_spacing * 0.5;
+        if (coord - pslot.center_main).abs() <= half {
             return match st.config.position {
                 DockPosition::Bottom => gdk::Rectangle::new(
-                    (slot_layout.center_main - half).round() as i32,
-                    pill_top.round() as i32,
+                    (pslot.center_main - half).round() as i32,
+                    packed.pill_y.round() as i32,
                     (half * 2.0).round() as i32,
-                    st.last_pill_height_logical.round() as i32,
+                    packed.pill_h.round() as i32,
                 ),
                 DockPosition::Left | DockPosition::Right => gdk::Rectangle::new(
-                    0,
-                    (slot_layout.center_main - half).round() as i32,
-                    st.last_pill_height_logical.round() as i32,
+                    packed.pill_x.round() as i32,
+                    (pslot.center_main - half).round() as i32,
+                    packed.pill_h.round() as i32,
                     (half * 2.0).round() as i32,
                 ),
             };
@@ -1429,15 +1684,21 @@ fn slot_pointing_rect(st: &SharedState, da: &gtk4::DrawingArea, x: f64, y: f64) 
     gdk::Rectangle::new(x.round() as i32, y.round() as i32, 4, 4)
 }
 
-fn hit_test_slot(st: &SharedState, x: f64, y: f64) -> Option<DockSlotModel> {
-    let layout = compute_layout_for(st);
+fn hit_test_slot(
+    st: &SharedState,
+    win_w: f64,
+    win_h: f64,
+    x: f64,
+    y: f64,
+) -> Option<DockSlotModel> {
+    let packed = pack_sprung_slots(st, win_w, win_h, st.last_widgets_w);
     let coord = match st.config.position {
         DockPosition::Bottom => x,
         DockPosition::Left | DockPosition::Right => y,
     };
-    for (idx, slot_layout) in layout.slots.iter().enumerate() {
-        let half = slot_layout.size * 0.5 + st.config.geometry.icon_spacing * 0.5;
-        if (coord - slot_layout.center_main).abs() <= half {
+    for (idx, pslot) in packed.slots.iter().enumerate() {
+        let half = pslot.width * 0.5 + st.config.geometry.icon_spacing * 0.5;
+        if (coord - pslot.center_main).abs() <= half {
             return st.slots.get(idx).cloned();
         }
     }
@@ -1446,7 +1707,9 @@ fn hit_test_slot(st: &SharedState, x: f64, y: f64) -> Option<DockSlotModel> {
 
 fn handle_left_click(st_rc: &Rc<RefCell<SharedState>>, da: &gtk4::DrawingArea, x: f64, y: f64) {
     let mut st = st_rc.borrow_mut();
-    let Some(slot) = hit_test_slot(&st, x, y) else {
+    let win_w = f64::from(da.width().max(1));
+    let win_h = f64::from(da.height().max(1));
+    let Some(slot) = hit_test_slot(&st, win_w, win_h, x, y) else {
         return;
     };
     if slot.is_separator {
@@ -1548,8 +1811,10 @@ fn handle_right_click(
     let st = st_rc.borrow();
     let pop_pos = flyout_position(st.config.position);
     let pointing = Some(slot_pointing_rect(&st, da, x, y));
+    let win_w = f64::from(da.width().max(1));
+    let win_h = f64::from(da.height().max(1));
 
-    if let Some(slot) = hit_test_slot(&st, x, y)
+    if let Some(slot) = hit_test_slot(&st, win_w, win_h, x, y)
         && !slot.is_separator
     {
         match &slot.kind {
@@ -1721,6 +1986,7 @@ fn open_settings_dialog(
             s.theme_runtime.apply(&updated.appearance);
             s.icon_cache.clear();
             s.wallpaper_cache.invalidate();
+            s.leave_grace_started = None;
             let worker = Rc::clone(&s.worker);
             {
                 let mut bar = wb_cb.borrow_mut();
@@ -1818,7 +2084,7 @@ fn pin_dropped_path(st: &mut SharedState, path: &Path) -> bool {
     false
 }
 
-fn poll_tick(
+fn poll_visibility(
     dock_win: &gtk4::ApplicationWindow,
     da: &gtk4::DrawingArea,
     st_rc: &Rc<RefCell<SharedState>>,
@@ -1827,19 +2093,10 @@ fn poll_tick(
 ) {
     let mut st = st_rc.borrow_mut();
 
-    // Refresh widget chips + top strip.
-    let snaps = st.worker.snapshot_map();
-    wb_rc.borrow().update_snapshots(&snaps);
-    if let Some(strip) = &st.top_strip {
-        strip.update_snapshots(&snaps);
-    }
-
-    let current_reserve = widgets_reserve_px(&wb_rc.borrow(), st.config.position);
-    let widgets_resized = (current_reserve - st.last_widgets_reserve).abs() > 2.0;
-
-    // Poll X11 EWMH / XRandR events.
+    // Poll X11 EWMH / XRandR / window move+resize events.
     let mut changed_windows = false;
     let mut new_windows: Option<Vec<WindowInfo>> = None;
+    let mut new_ws_windows: Option<Vec<WindowInfo>> = None;
     let mut new_monitors: Option<Vec<MonitorInfo>> = None;
     if let Some(tracker) = st.tracker.as_mut() {
         match tracker.poll_events() {
@@ -1848,6 +2105,7 @@ fn poll_tick(
                 if let Ok(wins) = tracker.windows() {
                     new_windows = Some(wins);
                 }
+                new_ws_windows = Some(tracker.current_workspace_windows());
                 if let Ok(mons) = tracker.monitors() {
                     new_monitors = Some(mons);
                 }
@@ -1859,24 +2117,28 @@ fn poll_tick(
     if let Some(wins) = new_windows {
         st.windows = wins;
     }
+    if let Some(ws) = new_ws_windows {
+        st.workspace_windows = ws;
+    }
     if let Some(mons) = new_monitors {
         st.monitors = mons;
         st.wallpaper_cache.invalidate();
     }
     if changed_windows {
         rebuild_slots(&mut st);
-    }
-    if (changed_windows || widgets_resized)
-        && let Some(xid) = window_xid(dock_win)
-    {
-        sync_window_geometry(dock_win, xid, &mut st, &wb_rc.borrow(), da, ab);
+        if let Some(xid) = window_xid(dock_win) {
+            sync_window_geometry(dock_win, xid, &mut st, &wb_rc.borrow(), da, ab);
+        }
         da.queue_draw();
     }
 
     // Check AutoHide / IntelliHide / Fullscreen hide state (physical root coords).
     let pointer_root = st.shell.query_pointer_root().ok();
+    let scale = st.scale_factor.max(1);
+    let edge_px = 8 * scale;
+    let near_pad = 12 * scale;
     let hovered_dock = st.pointer_local.is_some();
-    let edge_px = 6 * st.scale_factor.max(1);
+
     let at_edge = pointer_root.is_some_and(|(px, py)| {
         st.last_monitor
             .as_ref()
@@ -1897,11 +2159,29 @@ fn poll_tick(
             })
     });
 
-    let should_hide = if hovered_dock || at_edge {
+    let near_pill = !st.dock_hidden
+        && pointer_root.is_some_and(|(px, py)| {
+            let expanded = Rect {
+                x: st.last_dock_rect.x - near_pad,
+                y: st.last_dock_rect.y - near_pad,
+                width: st
+                    .last_dock_rect
+                    .width
+                    .saturating_add(u32::try_from(near_pad * 2).unwrap_or(0)),
+                height: st
+                    .last_dock_rect
+                    .height
+                    .saturating_add(u32::try_from(near_pad * 2).unwrap_or(0)),
+            };
+            expanded.contains_point(px, py)
+        });
+
+    let raw_hide = if hovered_dock || at_edge || near_pill {
+        st.leave_grace_started = None;
         false
     } else if st.config.hide_for_fullscreen
         && st.last_monitor.as_ref().is_some_and(|m| {
-            st.windows.iter().any(|w| {
+            st.workspace_windows.iter().any(|w| {
                 w.state.fullscreen && !w.state.minimized && w.geometry.intersects(m.geometry)
             })
         })
@@ -1913,24 +2193,63 @@ fn poll_tick(
             HideMode::AutoHide => true,
             HideMode::IntelliHide => st.last_monitor.as_ref().is_some_and(|m| {
                 let mut pill_phys = st.last_dock_rect;
-                let pill_h_phys =
-                    (st.last_pill_height_logical.round() as i32) * st.scale_factor.max(1);
+                let pill_h_phys = (st.last_pill_height_logical.round() as i32) * scale;
                 if st.config.position == DockPosition::Bottom {
                     let headroom_phys = i32::try_from(pill_phys.height).unwrap_or(0) - pill_h_phys;
                     pill_phys.y += headroom_phys.max(0);
                     pill_phys.height =
                         u32::try_from(pill_h_phys.max(1)).unwrap_or(pill_phys.height);
                 }
-                intellihide_should_hide(pill_phys, m, &st.windows)
+                intellihide_should_hide(pill_phys, m, &st.workspace_windows)
             }),
         }
     };
 
-    if should_hide != st.dock_hidden {
-        st.dock_hidden = should_hide;
+    let next_hidden = if raw_hide {
+        if st.dock_hidden {
+            true
+        } else {
+            let started = *st.leave_grace_started.get_or_insert_with(Instant::now);
+            started.elapsed() >= Duration::from_millis(LEAVE_GRACE_MS)
+        }
+    } else {
+        st.leave_grace_started = None;
+        false
+    };
+
+    if next_hidden != st.dock_hidden {
+        st.dock_hidden = next_hidden;
         if let Some(xid) = window_xid(dock_win) {
-            sync_window_geometry(dock_win, xid, &mut st, &wb_rc.borrow(), da, ab);
+            let win_w = f64::from(da.width().max(1));
+            let win_h = f64::from(da.height().max(1));
+            update_input_shape(&st, xid, &wb_rc.borrow(), win_w, win_h);
+            st.last_shape_hidden = Some(next_hidden && st.last_hide_spring.value > 0.9);
+            if !next_hidden {
+                let _ = st.shell.raise_dock_window(xid);
+            }
         }
         da.queue_draw();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_legacy_and_standard_spring_damping() {
+        let legacy = MagnificationConfig {
+            spring_stiffness: 320.0,
+            spring_damping: 26.0,
+            ..MagnificationConfig::default()
+        };
+        let (k1, z1) = effective_spring_params(&legacy);
+        assert_eq!(k1, 320.0);
+        assert!((0.85..=1.15).contains(&z1));
+
+        let modern = MagnificationConfig::default();
+        let (k2, z2) = effective_spring_params(&modern);
+        assert_eq!(k2, 480.0);
+        assert_eq!(z2, 1.0);
     }
 }

@@ -113,8 +113,8 @@ impl Default for MagnificationConfig {
             enabled: true,
             max_scale: 1.55,
             radius_px: 140.0,
-            spring_stiffness: 320.0,
-            spring_damping: 26.0,
+            spring_stiffness: 480.0,
+            spring_damping: 1.0,
         }
     }
 }
