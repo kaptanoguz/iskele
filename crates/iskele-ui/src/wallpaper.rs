@@ -120,7 +120,7 @@ pub fn boost_saturation_rgba(rgba: &mut [u8], factor: f32) {
     if (factor - 1.0).abs() < 1e-3 {
         return;
     }
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let r = f32::from(px[0]);
         let g = f32::from(px[1]);
         let b = f32::from(px[2]);
