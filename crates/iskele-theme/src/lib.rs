@@ -436,7 +436,7 @@ font_family = "Cantarell"
     fn css_covers_dock_surfaces_with_gtk414_syntax() {
         let provider = DefaultThemeProvider;
         for theme in provider.builtin_themes() {
-            for mode in [GlassMode::WallpaperBlur, GlassMode::Translucent] {
+            for mode in [GlassMode::Glass, GlassMode::SemiMatte, GlassMode::Matte] {
                 let appearance = AppearanceConfig {
                     glass_mode: mode,
                     ..AppearanceConfig::default()
@@ -488,7 +488,7 @@ font_family = "Cantarell"
             &theme,
             &AppearanceConfig {
                 opacity: 0.25,
-                glass_mode: GlassMode::Translucent,
+                glass_mode: GlassMode::SemiMatte,
                 ..AppearanceConfig::default()
             },
         );
@@ -496,7 +496,7 @@ font_family = "Cantarell"
             &theme,
             &AppearanceConfig {
                 opacity: 0.9,
-                glass_mode: GlassMode::Translucent,
+                glass_mode: GlassMode::SemiMatte,
                 ..AppearanceConfig::default()
             },
         );
@@ -508,7 +508,7 @@ font_family = "Cantarell"
             &theme,
             &AppearanceConfig {
                 opacity: 4.0,
-                glass_mode: GlassMode::Translucent,
+                glass_mode: GlassMode::SemiMatte,
                 ..AppearanceConfig::default()
             },
         );
@@ -518,7 +518,7 @@ font_family = "Cantarell"
             &theme,
             &AppearanceConfig {
                 opacity: f64::NAN,
-                glass_mode: GlassMode::Translucent,
+                glass_mode: GlassMode::SemiMatte,
                 ..AppearanceConfig::default()
             },
         );
@@ -536,25 +536,35 @@ font_family = "Cantarell"
             glass_mode: mode,
             ..AppearanceConfig::default()
         };
-        let blur = provider.generate_gtk_css(&theme, &appearance(GlassMode::WallpaperBlur));
-        let translucent = provider.generate_gtk_css(&theme, &appearance(GlassMode::Translucent));
-        assert_ne!(blur, translucent);
+        let glass = provider.generate_gtk_css(&theme, &appearance(GlassMode::Glass));
+        let semi = provider.generate_gtk_css(&theme, &appearance(GlassMode::SemiMatte));
+        let matte = provider.generate_gtk_css(&theme, &appearance(GlassMode::Matte));
+        assert_ne!(glass, semi);
+        assert_ne!(semi, matte);
+        assert_ne!(glass, matte);
 
-        assert!(blur.contains("glass-mode: wallpaper-blur"));
-        let blur_dock = css_rule(&blur, ".iskele-dock");
-        assert!(blur_dock.contains("border-color: @iskele_specular;"));
-        assert!(blur_dock.contains("linear-gradient(to bottom, @iskele_specular, transparent);"));
-        assert!(!blur_dock.contains("background-image: none;"));
-        assert!(!blur.contains("alpha(@iskele_dock_bg, 0.50)"));
+        assert!(glass.contains("glass-mode: glass"));
+        let glass_dock = css_rule(&glass, ".iskele-dock");
+        assert!(glass_dock.contains("border-color: @iskele_specular;"));
+        assert!(glass_dock.contains("linear-gradient(to bottom, @iskele_specular, transparent);"));
+        assert!(!glass_dock.contains("background-image: none;"));
+        assert!(glass.contains("alpha(@iskele_dock_bg, 0.25)"));
 
-        assert!(translucent.contains("glass-mode: translucent"));
-        let translucent_dock = css_rule(&translucent, ".iskele-dock");
-        assert!(translucent_dock.contains("background-image: none;"));
-        assert!(translucent_dock.contains("border-color: @iskele_dock_border;"));
-        assert!(translucent_dock.contains(
-            "box-shadow: inset 0 1px 0 @iskele_specular, 0 12px 28px @iskele_dock_shadow;"
-        ));
-        assert!(translucent.contains("alpha(@iskele_dock_bg, 0.50)"));
+        assert!(semi.contains("glass-mode: semi-matte"));
+        let semi_dock = css_rule(&semi, ".iskele-dock");
+        assert!(semi_dock.contains("border-color: @iskele_dock_border;"));
+        assert!(
+            semi_dock.contains(
+                "linear-gradient(to bottom, alpha(@iskele_specular, 0.30), transparent);"
+            )
+        );
+        assert!(semi.contains("alpha(@iskele_dock_bg, 0.50)"));
+
+        assert!(matte.contains("glass-mode: matte"));
+        let matte_dock = css_rule(&matte, ".iskele-dock");
+        assert!(matte_dock.contains("background-image: none;"));
+        assert!(matte_dock.contains("border-color: @iskele_dock_border;"));
+        assert!(matte.contains("alpha(@iskele_dock_bg, 1.00)"));
     }
 
     #[test]
@@ -591,7 +601,7 @@ font_family = "Cantarell"
             &theme,
             &AppearanceConfig {
                 opacity: 0.4,
-                glass_mode: GlassMode::Translucent,
+                glass_mode: GlassMode::SemiMatte,
                 ..AppearanceConfig::default()
             },
         );

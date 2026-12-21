@@ -62,6 +62,161 @@ window.iskele-window {
     min-width: 3px;
 }
 
+/* CoolDock-inspired modular widget cards */
+.iskele-wcard {
+    background-color: @iskele_card_bg;
+    border: 1px solid @iskele_card_border;
+    border-radius: 11px;
+    padding: 3px 6px;
+    min-height: 32px;
+    color: @iskele_text_primary;
+    box-shadow: none;
+}
+
+.iskele-wcard:hover {
+    border-color: alpha(@iskele_accent, 0.55);
+}
+
+.iskele-wcard-flat {
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    padding: 0;
+    box-shadow: none;
+    min-height: 0;
+    min-width: 0;
+    color: @iskele_text_primary;
+}
+
+.iskele-wcard-flat:hover {
+    background: transparent;
+    background-color: transparent;
+    box-shadow: none;
+}
+
+.iskele-wcard-title {
+    font-weight: 700;
+    font-size: 11px;
+    color: @iskele_text_primary;
+}
+
+.iskele-wcard-big {
+    font-weight: 800;
+    font-size: 13px;
+    color: @iskele_text_primary;
+}
+
+.iskele-wcard-sub {
+    font-size: 9px;
+    color: @iskele_text_secondary;
+}
+
+.iskele-wcard-mono {
+    font-family: monospace;
+    font-weight: 700;
+    font-size: 12px;
+    color: @iskele_text_primary;
+}
+
+.iskele-pill-btn {
+    border-radius: 999px;
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
+    background-color: alpha(@iskele_text_primary, 0.10);
+    border: 1px solid alpha(@iskele_text_primary, 0.12);
+    color: @iskele_text_primary;
+    box-shadow: none;
+}
+
+.iskele-pill-btn:hover {
+    background-color: alpha(@iskele_text_primary, 0.20);
+}
+
+.iskele-toggle-blue {
+    background-color: rgba(10, 132, 255, 0.28);
+    border-color: rgba(10, 132, 255, 0.72);
+    color: #66b2ff;
+}
+
+.iskele-toggle-amber {
+    background-color: rgba(255, 159, 10, 0.26);
+    border-color: rgba(255, 159, 10, 0.70);
+    color: #ffb340;
+}
+
+.iskele-toggle-green {
+    background-color: rgba(48, 209, 88, 0.24);
+    border-color: rgba(48, 209, 88, 0.65);
+    color: #4cd964;
+}
+
+.iskele-toggle-purple {
+    background-color: rgba(191, 90, 242, 0.24);
+    border-color: rgba(191, 90, 242, 0.65);
+    color: #d084ff;
+}
+
+.iskele-toggle-red {
+    background-color: rgba(255, 69, 58, 0.26);
+    border-color: rgba(255, 69, 58, 0.72);
+    color: #ff6961;
+}
+
+.iskele-art-badge {
+    background-color: alpha(@iskele_accent, 0.24);
+    border-radius: 7px;
+    min-width: 30px;
+    min-height: 30px;
+    color: @iskele_accent;
+}
+
+.iskele-keycap {
+    font-family: monospace;
+    font-weight: 800;
+    font-size: 12px;
+    color: @iskele_text_primary;
+}
+
+/* First-launch setup wizard styles */
+.iskele-wizard-card {
+    border-radius: 14px;
+    background-color: alpha(@theme_fg_color, 0.045);
+    border: 2px solid alpha(@theme_fg_color, 0.10);
+    padding: 10px;
+    box-shadow: none;
+}
+
+.iskele-wizard-card:hover {
+    border-color: alpha(@iskele_accent, 0.55);
+}
+
+.iskele-wizard-card-selected {
+    background-color: alpha(@iskele_accent, 0.12);
+    border: 2px solid @iskele_accent;
+}
+
+.iskele-step-pill {
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    background-color: alpha(@theme_fg_color, 0.07);
+    color: alpha(@theme_fg_color, 0.65);
+}
+
+.iskele-step-pill-active {
+    background-color: @iskele_accent;
+    color: #ffffff;
+}
+
+.iskele-wizard-section {
+    border-radius: 12px;
+    background-color: alpha(@theme_fg_color, 0.04);
+    border: 1px solid alpha(@theme_fg_color, 0.08);
+    padding: 12px;
+}
+
 popover.iskele-popover > contents {
     background: transparent;
     border: none;

@@ -40,11 +40,15 @@ pub enum MultiMonitorMode {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GlassMode {
-    /// Crops and blurs the active Cinnamon desktop wallpaper under the dock.
+    /// Liquid/frosted glass: cropped blurred Cinnamon wallpaper + specular sheen + glass rim.
     #[default]
-    WallpaperBlur,
-    /// Semi-transparent tinted surface with specular border and shadow.
-    Translucent,
+    #[serde(alias = "wallpaper_blur")]
+    Glass,
+    /// Balanced translucent semi-matte satin surface without wallpaper bleed-through.
+    #[serde(alias = "translucent")]
+    SemiMatte,
+    /// Solid opaque matte surface with crisp contrast for modular widget cards.
+    Matte,
 }
 
 /// Display layout for folder stack popovers.
@@ -153,7 +157,7 @@ pub struct AppearanceConfig {
     pub glass_mode: GlassMode,
     /// Dock background opacity (`0.0..=1.0`).
     pub opacity: f64,
-    /// Blur radius in pixels when `glass_mode == GlassMode::WallpaperBlur`.
+    /// Blur radius in pixels when `glass_mode == GlassMode::Glass`.
     pub blur_radius: u32,
     /// Optional custom Freedesktop icon theme override.
     pub icon_pack: Option<String>,
@@ -163,7 +167,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             theme_id: "midnight-glass".to_owned(),
-            glass_mode: GlassMode::WallpaperBlur,
+            glass_mode: GlassMode::Glass,
             opacity: 0.78,
             blur_radius: 24,
             icon_pack: None,
@@ -288,6 +292,8 @@ pub struct IskeleConfig {
     pub cinnamon: CinnamonIntegrationConfig,
     pub pinned_items: Vec<PinnedItem>,
     pub dock_widgets: Vec<WidgetPlacement>,
+    /// Whether the user has completed or skipped the first-launch setup wizard.
+    pub onboarding_completed: bool,
 }
 
 impl Default for IskeleConfig {
@@ -313,6 +319,12 @@ impl Default for IskeleConfig {
                 WidgetPlacement {
                     id: WidgetId::Media,
                     enabled: true,
+                    compact: false,
+                    settings: serde_json::Value::Object(serde_json::Map::new()),
+                },
+                WidgetPlacement {
+                    id: WidgetId::SystemStats,
+                    enabled: true,
                     compact: true,
                     settings: serde_json::Value::Object(serde_json::Map::new()),
                 },
@@ -329,6 +341,7 @@ impl Default for IskeleConfig {
                     settings: serde_json::Value::Object(serde_json::Map::new()),
                 },
             ],
+            onboarding_completed: false,
         }
     }
 }

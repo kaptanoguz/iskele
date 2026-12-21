@@ -8,6 +8,7 @@ repository.workspace = true
 description = "GTK4 + gdk4-x11 floating dock surface, flyouts, previews, and top strip for iskele"
 
 [dependencies]
+dirs.workspace = true
 gdk4-x11.workspace = true
 gtk4.workspace = true
 iskele-core.workspace = true
@@ -17,6 +18,7 @@ iskele-settings-ui.workspace = true
 iskele-theme.workspace = true
 iskele-widgets.workspace = true
 iskele-x11.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 
 [lints]

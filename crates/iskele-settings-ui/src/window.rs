@@ -61,6 +61,7 @@ struct Session {
 struct Dependents {
     max_scale: WeakRef<SpinButton>,
     radius: WeakRef<SpinButton>,
+    opacity: WeakRef<SpinButton>,
     blur: WeakRef<SpinButton>,
     summary: WeakRef<Label>,
     preview_css: gtk4::CssProvider,
@@ -125,6 +126,7 @@ fn assemble(
     let deps = Rc::new(Dependents {
         max_scale: WeakRef::new(),
         radius: WeakRef::new(),
+        opacity: WeakRef::new(),
         blur: WeakRef::new(),
         summary: WeakRef::new(),
         preview_css: gtk4::CssProvider::new(),
@@ -429,6 +431,7 @@ fn add_number_row(
     match control.field {
         FieldId::MaxScale => deps.max_scale.set(Some(&spin)),
         FieldId::RadiusPx => deps.radius.set(Some(&spin)),
+        FieldId::Opacity => deps.opacity.set(Some(&spin)),
         FieldId::BlurRadius => deps.blur.set(Some(&spin)),
         _ => {}
     }
@@ -962,8 +965,11 @@ fn sync_dependents(config: &IskeleConfig, deps: &Dependents) {
     if let Some(spin) = deps.radius.upgrade() {
         spin.set_sensitive(magnified);
     }
+    if let Some(spin) = deps.opacity.upgrade() {
+        spin.set_sensitive(config.appearance.glass_mode != iskele_core::GlassMode::Matte);
+    }
     if let Some(spin) = deps.blur.upgrade() {
-        spin.set_sensitive(config.appearance.glass_mode == iskele_core::GlassMode::WallpaperBlur);
+        spin.set_sensitive(config.appearance.glass_mode == iskele_core::GlassMode::Glass);
     }
     if let Some(summary) = deps.summary.upgrade() {
         summary.set_text(&appearance_summary(config));

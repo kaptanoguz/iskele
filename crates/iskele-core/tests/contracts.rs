@@ -1,6 +1,6 @@
 use iskele_core::config::{load_config, save_config};
 use iskele_core::{
-    ClockSnapshot, DockPosition, HideMode, IskeleConfig, Rect, WidgetAction, WidgetId,
+    ClockSnapshot, DockPosition, GlassMode, HideMode, IskeleConfig, Rect, WidgetAction, WidgetId,
     WidgetSnapshot,
 };
 use std::fs;
@@ -75,4 +75,36 @@ fn rect_geometry_helpers() {
     assert!(!a.contains_point(150, 240));
     assert!(a.intersects(b));
     assert!(!a.intersects(c));
+}
+
+#[test]
+fn glass_mode_serde_and_legacy_aliases() {
+    for (mode, expected_toml) in [
+        (GlassMode::Glass, "glass_mode = \"glass\""),
+        (GlassMode::SemiMatte, "glass_mode = \"semi_matte\""),
+        (GlassMode::Matte, "glass_mode = \"matte\""),
+    ] {
+        let mut cfg = IskeleConfig::default();
+        cfg.appearance.glass_mode = mode;
+        let encoded = toml::to_string(&cfg).expect("serialize config");
+        assert!(
+            encoded.contains(expected_toml),
+            "missing '{expected_toml}' in:\n{encoded}"
+        );
+        let decoded: IskeleConfig = toml::from_str(&encoded).expect("deserialize config");
+        assert_eq!(decoded.appearance.glass_mode, mode);
+    }
+
+    let legacy_blur: IskeleConfig =
+        toml::from_str("[appearance]\nglass_mode = \"wallpaper_blur\"\n").expect("legacy blur");
+    assert_eq!(legacy_blur.appearance.glass_mode, GlassMode::Glass);
+    assert!(!legacy_blur.onboarding_completed);
+
+    let legacy_trans: IskeleConfig =
+        toml::from_str("[appearance]\nglass_mode = \"translucent\"\n").expect("legacy translucent");
+    assert_eq!(legacy_trans.appearance.glass_mode, GlassMode::SemiMatte);
+
+    let onboarded: IskeleConfig =
+        toml::from_str("onboarding_completed = true\n").expect("onboarding flag");
+    assert!(onboarded.onboarding_completed);
 }

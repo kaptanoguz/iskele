@@ -412,8 +412,8 @@ const APPEARANCE_CONTROLS: &[ControlSpec] = &[
     ),
     spec(
         FieldId::GlassMode,
-        "Glass",
-        "Wallpaper blur or a translucent tint.",
+        "Surface style",
+        "Glass (blurred wallpaper), Semi-Matte, or solid Matte.",
         "",
     ),
     spec(
@@ -554,8 +554,9 @@ const MONITOR_CHOICES: &[(&str, MultiMonitorMode)] = &[
 ];
 
 const GLASS_CHOICES: &[(&str, GlassMode)] = &[
-    ("Wallpaper blur", GlassMode::WallpaperBlur),
-    ("Translucent", GlassMode::Translucent),
+    ("Glass", GlassMode::Glass),
+    ("Semi-Matte", GlassMode::SemiMatte),
+    ("Matte", GlassMode::Matte),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -589,8 +590,9 @@ pub(crate) fn theme_catalog(extra_id: Option<&str>) -> Vec<ThemeChoice> {
 #[must_use]
 pub(crate) const fn glass_label(mode: GlassMode) -> &'static str {
     match mode {
-        GlassMode::WallpaperBlur => "Wallpaper blur",
-        GlassMode::Translucent => "Translucent",
+        GlassMode::Glass => "Glass",
+        GlassMode::SemiMatte => "Semi-Matte",
+        GlassMode::Matte => "Matte",
     }
 }
 
@@ -1170,7 +1172,7 @@ mod tests {
     fn appearance_summary_and_preview_use_shipped_themes() {
         let summary = appearance_summary(&IskeleConfig::default());
         assert!(summary.contains("Midnight Glass"), "{summary}");
-        assert!(summary.contains("Wallpaper blur"), "{summary}");
+        assert!(summary.contains("Glass"), "{summary}");
         assert!(summary.contains("78% opacity"), "{summary}");
         let css = preview_css(&IskeleConfig::default()).expect("default theme css");
         assert!(css.contains(".iskele-dock"));
@@ -1196,7 +1198,9 @@ mod tests {
         set_choice(&mut config, FieldId::MultiMonitor, 2, &catalog);
         assert_eq!(config.multi_monitor, MultiMonitorMode::ActiveMonitor);
         set_choice(&mut config, FieldId::GlassMode, 1, &catalog);
-        assert_eq!(config.appearance.glass_mode, GlassMode::Translucent);
+        assert_eq!(config.appearance.glass_mode, GlassMode::SemiMatte);
+        set_choice(&mut config, FieldId::GlassMode, 2, &catalog);
+        assert_eq!(config.appearance.glass_mode, GlassMode::Matte);
 
         let custom_index = catalog
             .iter()

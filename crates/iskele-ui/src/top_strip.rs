@@ -30,21 +30,18 @@ impl TopStripWindow {
         shell: &Rc<X11Shell>,
         monitor: &MonitorInfo,
     ) -> Self {
-        let left_bar = WidgetsBar::new(
+        let left_bar = WidgetsBar::new_strip(
             &placements_for(&config.left_widgets, false),
-            gtk4::Orientation::Horizontal,
             gtk4::PositionType::Bottom,
             worker,
         );
-        let center_bar = WidgetsBar::new(
+        let center_bar = WidgetsBar::new_strip(
             &placements_for(&config.center_widgets, true),
-            gtk4::Orientation::Horizontal,
             gtk4::PositionType::Bottom,
             worker,
         );
-        let right_bar = WidgetsBar::new(
+        let right_bar = WidgetsBar::new_strip(
             &placements_for(&config.right_widgets, false),
-            gtk4::Orientation::Horizontal,
             gtk4::PositionType::Bottom,
             worker,
         );

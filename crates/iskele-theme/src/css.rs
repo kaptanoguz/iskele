@@ -3,18 +3,20 @@
 //! The sheet uses only CSS that GTK 4.14 understands: `@define-color`,
 //! `alpha()`, `rgb()` / `rgba()`, `linear-gradient()`, physical border
 //! properties, `border-radius`, `box-shadow`, padding, and `background-color`.
-//! GTK 4.14 has no `backdrop-filter`, so [`GlassMode::WallpaperBlur`] keeps a
-//! lighter tint plus a specular sheen while the UI shell paints the blurred
-//! wallpaper underneath. [`GlassMode::Translucent`] uses the configured
-//! opacity as the tint itself and adds a specular inset highlight.
+//! GTK 4.14 has no `backdrop-filter`, so [`GlassMode::Glass`] keeps a lighter
+//! tint plus a specular sheen while the UI shell paints the blurred wallpaper
+//! underneath. [`GlassMode::SemiMatte`] uses the configured opacity as a satin
+//! translucent tint. [`GlassMode::Matte`] renders a solid opaque surface for
+//! crisp modular widget card contrast.
 //!
 //! Corner radius comes from [`ThemeTokens::corner_radius_px`].
 //! [`AppearanceConfig`] supplies `opacity` and `glass_mode`. It has no corner
 //! radius field; dock geometry's radius is a layout value and is not part of
 //! this contract.
 //!
-//! [`GlassMode::WallpaperBlur`]: iskele_core::GlassMode::WallpaperBlur
-//! [`GlassMode::Translucent`]: iskele_core::GlassMode::Translucent
+//! [`GlassMode::Glass`]: iskele_core::GlassMode::Glass
+//! [`GlassMode::SemiMatte`]: iskele_core::GlassMode::SemiMatte
+//! [`GlassMode::Matte`]: iskele_core::GlassMode::Matte
 //! [`ThemeTokens::corner_radius_px`]: iskele_core::ThemeTokens::corner_radius_px
 //! [`AppearanceConfig`]: iskele_core::AppearanceConfig
 
@@ -70,11 +72,27 @@ fn define_fills(sheet: &mut Sheet, mode: GlassMode, opacity: f64) {
     let flyout_alpha = (opacity + 0.20).clamp(0.80, 0.96);
     let strip_alpha = (opacity + 0.12).clamp(0.64, 0.92);
     let island_alpha = (opacity + 0.20).clamp(0.84, 0.96);
+    let (card_bg, card_border) = match mode {
+        GlassMode::Glass => (
+            alpha_color("iskele_dock_bg", 0.44),
+            alpha_color("iskele_specular", 0.32),
+        ),
+        GlassMode::SemiMatte => (
+            alpha_color("iskele_text_primary", 0.09),
+            alpha_color("iskele_text_primary", 0.14),
+        ),
+        GlassMode::Matte => (
+            alpha_color("iskele_text_primary", 0.08),
+            alpha_color("iskele_text_primary", 0.12),
+        ),
+    };
     define(
         sheet,
         "iskele_dock_fill",
         &alpha_color("iskele_dock_bg", dock_alpha),
     );
+    define(sheet, "iskele_card_bg", &card_bg);
+    define(sheet, "iskele_card_border", &card_border);
     define(
         sheet,
         "iskele_flyout_fill",
@@ -206,21 +224,32 @@ fn dock_declarations(
         decl("border-radius", &format_px(corner)),
     ];
     match mode {
-        GlassMode::WallpaperBlur => {
+        GlassMode::Glass => {
             declarations.push(decl(
                 "background-image",
                 "linear-gradient(to bottom, @iskele_specular, transparent)",
             ));
             declarations.push(decl("border-color", "@iskele_specular"));
-            declarations.push(decl("box-shadow", "0 8px 22px @iskele_dock_shadow"));
+            declarations.push(decl(
+                "box-shadow",
+                "inset 0 1px 0 @iskele_specular, 0 10px 24px @iskele_dock_shadow",
+            ));
         }
-        GlassMode::Translucent => {
-            declarations.push(decl("background-image", "none"));
+        GlassMode::SemiMatte => {
+            declarations.push(decl(
+                "background-image",
+                "linear-gradient(to bottom, alpha(@iskele_specular, 0.30), transparent)",
+            ));
             declarations.push(decl("border-color", "@iskele_dock_border"));
             declarations.push(decl(
                 "box-shadow",
-                "inset 0 1px 0 @iskele_specular, 0 12px 28px @iskele_dock_shadow",
+                "inset 0 1px 0 alpha(@iskele_specular, 0.50), 0 12px 28px @iskele_dock_shadow",
             ));
+        }
+        GlassMode::Matte => {
+            declarations.push(decl("background-image", "none"));
+            declarations.push(decl("border-color", "@iskele_dock_border"));
+            declarations.push(decl("box-shadow", "0 10px 24px @iskele_dock_shadow"));
         }
     }
     push_font(&mut declarations, font);
@@ -369,9 +398,10 @@ fn sanitized_opacity(opacity: f64) -> f64 {
 
 fn dock_fill_alpha(mode: GlassMode, opacity: f64) -> f64 {
     let alpha = match mode {
-        // The blurred wallpaper shows through a lighter tint.
-        GlassMode::WallpaperBlur => opacity * 0.62,
-        GlassMode::Translucent => opacity,
+        // The blurred wallpaper shows through a lighter liquid-glass tint.
+        GlassMode::Glass => opacity * 0.50,
+        GlassMode::SemiMatte => opacity,
+        GlassMode::Matte => 1.0,
     };
     alpha.clamp(0.0, 1.0)
 }
@@ -390,8 +420,9 @@ fn scaled_radius(corner: f64, factor: f64, min: f64, max: f64) -> f64 {
 
 fn glass_mode_name(mode: GlassMode) -> &'static str {
     match mode {
-        GlassMode::WallpaperBlur => "wallpaper-blur",
-        GlassMode::Translucent => "translucent",
+        GlassMode::Glass => "glass",
+        GlassMode::SemiMatte => "semi-matte",
+        GlassMode::Matte => "matte",
     }
 }
 

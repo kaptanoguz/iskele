@@ -522,17 +522,27 @@ pub fn show_widget_flyout<S: std::hash::BuildHasher>(
     pop.popup();
 }
 
-/// Shows the dock background context menu (Settings, Refresh Apps, Restore Panel, Quit).
+/// Shows the dock background context menu (Setup Wizard, Settings, Refresh Apps, Restore Panel, Quit).
 pub fn show_dock_context_menu(
     anchor: &impl IsA<gtk4::Widget>,
     pointing_to: Option<gdk::Rectangle>,
     position: gtk4::PositionType,
+    on_setup: Rc<dyn Fn()>,
     on_settings: Rc<dyn Fn()>,
     on_refresh_apps: Rc<dyn Fn()>,
     on_quit: Rc<dyn Fn()>,
 ) {
     let (pop, inner) = styled_popover(anchor, pointing_to, position);
     add_title(&inner, "İskele Dock");
+
+    let setup_btn = gtk4::Button::with_label("Setup Wizard…");
+    setup_btn.add_css_class("flat");
+    let pop_w = pop.clone();
+    setup_btn.connect_clicked(move |_| {
+        pop_w.popdown();
+        on_setup();
+    });
+    inner.append(&setup_btn);
 
     let settings_btn = gtk4::Button::with_label("Dock Settings…");
     settings_btn.add_css_class("flat");

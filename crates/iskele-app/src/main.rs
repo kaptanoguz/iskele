@@ -26,10 +26,13 @@ fn main() -> ExitCode {
             }
             "--help" | "-h" => {
                 println!(
-                    "iskele {}\n\nUSAGE:\n  iskele [OPTIONS]\n\nOPTIONS:\n  --settings               Open the standalone settings window\n  --restore-cinnamon-panel Restore Cinnamon's native panel and exit\n  --smoke-test-ms <MS>     Run live UI briefly and exit cleanly after <MS> ms\n  -V, --version            Print version\n  -h, --help               Print help",
+                    "iskele {}\n\nUSAGE:\n  iskele [OPTIONS]\n\nOPTIONS:\n  --setup                  Open the first-launch setup wizard\n  --settings               Open the standalone settings window\n  --restore-cinnamon-panel Restore Cinnamon's native panel and exit\n  --smoke-test-ms <MS>     Run live UI briefly and exit cleanly after <MS> ms\n  -V, --version            Print version\n  -h, --help               Print help",
                     env!("CARGO_PKG_VERSION")
                 );
                 return ExitCode::SUCCESS;
+            }
+            "--setup" => {
+                mode = LaunchMode::SetupWizard;
             }
             "--settings" => {
                 mode = LaunchMode::SettingsOnly;
@@ -70,6 +73,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    // Show first-launch setup wizard automatically when no config exists yet or onboarding wasn't finished.
+    if mode == LaunchMode::Dock
+        && smoke_test_ms.is_none()
+        && (!cfg_path.exists() || !config.onboarding_completed)
+    {
+        mode = LaunchMode::SetupWizard;
+    }
 
     // Recover any leftover Cinnamon panel state on startup if previous run crashed.
     if mode == LaunchMode::Dock

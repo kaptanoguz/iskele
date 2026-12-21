@@ -5,6 +5,7 @@
 pub mod dock;
 pub mod flyouts;
 pub mod launcher;
+pub mod onboarding;
 pub mod theme_runtime;
 pub mod top_strip;
 pub mod wallpaper;
@@ -14,15 +15,17 @@ pub mod widgets_bar;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
+use iskele_core::config::{default_config_path, save_config};
 use iskele_core::{IskeleConfig, Result};
 use std::time::Duration;
 use tracing::info;
 
-/// Application launch mode selected by CLI flags.
+/// Application launch mode selected by CLI flags or first-launch state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchMode {
     Dock,
     SettingsOnly,
+    SetupWizard,
 }
 
 /// Runs the GTK4 application for İskele.
@@ -51,6 +54,22 @@ pub fn run_dock_app(
             LaunchMode::SettingsOnly => {
                 let _theme = theme_runtime::ThemeRuntime::install(&cfg_clone.appearance);
                 let win = iskele_settings_ui::build_settings_window(app, cfg_clone.clone());
+                win.present();
+            }
+            LaunchMode::SetupWizard => {
+                let _theme = theme_runtime::ThemeRuntime::install(&cfg_clone.appearance);
+                let app_launch = app.clone();
+                let is_smoke = smoke_test_ms.is_some();
+                let win = onboarding::build_onboarding_window(
+                    app,
+                    cfg_clone.clone(),
+                    Box::new(move |final_cfg: IskeleConfig| {
+                        let _ = save_config(&default_config_path(), &final_cfg);
+                        if !is_smoke {
+                            dock::activate_dock_shell(&app_launch, &final_cfg);
+                        }
+                    }),
+                );
                 win.present();
             }
             LaunchMode::Dock => {
@@ -83,5 +102,6 @@ mod tests {
     #[test]
     fn launch_mode_equality_works() {
         assert_ne!(LaunchMode::Dock, LaunchMode::SettingsOnly);
+        assert_ne!(LaunchMode::Dock, LaunchMode::SetupWizard);
     }
 }

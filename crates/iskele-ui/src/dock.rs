@@ -40,7 +40,7 @@ use tracing::{info, warn};
 
 const ICON_AREA_PADDING_X: f64 = 16.0;
 const EXTRA_LIFT_HEADROOM: f64 = 44.0;
-const WIDGET_DIVIDER_GAP: f64 = 12.0;
+const WIDGET_DIVIDER_GAP: f64 = 8.0;
 const HIDE_STIFFNESS: f64 = 650.0;
 const HIDE_DAMPING: f64 = 1.0;
 const LEAVE_GRACE_MS: u64 = 250;
@@ -189,6 +189,7 @@ struct SharedState {
     last_monitor: Option<MonitorInfo>,
     top_strip: Option<TopStripWindow>,
     settings_win: Option<gtk4::ApplicationWindow>,
+    setup_win: Option<gtk4::ApplicationWindow>,
 }
 
 /// Normalizes `(stiffness, damping_ratio)` so legacy raw damping values (e.g. `26.0`)
@@ -295,6 +296,7 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
         last_monitor: Some(primary_monitor),
         top_strip,
         settings_win: None,
+        setup_win: None,
     }));
 
     rebuild_slots(&mut state.borrow_mut());
@@ -1018,8 +1020,8 @@ fn pack_sprung_slots(st: &SharedState, win_w: f64, win_h: f64, widget_w: f64) ->
     let pad_main = st.config.geometry.padding_main;
     let pad_cross = st.config.geometry.padding_cross;
 
-    // Constant pill height — never jumps vertically when icons magnify.
-    let pill_h = base + pad_cross * 2.0;
+    // Constant pill height — never jumps vertically when icons magnify, while accommodating tall widget cards.
+    let pill_h = (base + pad_cross * 2.0).max(st.last_widgets_h + pad_cross * 1.4);
 
     let mut cursor = pad_main;
     let mut local_slots = Vec::with_capacity(st.slots.len());
@@ -1048,13 +1050,53 @@ fn pack_sprung_slots(st: &SharedState, win_w: f64, win_h: f64, widget_w: f64) ->
             cursor += spacing;
         }
     }
-    let icons_len = cursor + pad_main;
+    let mut icons_len = cursor + pad_main;
 
     let widget_section_w = if widget_w > 0.0 {
-        widget_w + WIDGET_DIVIDER_GAP + 14.0
+        widget_w + WIDGET_DIVIDER_GAP + 10.0
     } else {
         0.0
     };
+
+    // If icons + widgets exceed the window width (e.g. many open windows + CoolDock cards on a 1260px HiDPI screen),
+    // gently compress icon size/spacing so all icons AND all modular widget cards fit cleanly without clipping.
+    let window_main = match st.config.position {
+        DockPosition::Bottom => win_w,
+        DockPosition::Left | DockPosition::Right => win_h,
+    };
+    let avail_for_icons = (window_main - widget_section_w).max(120.0);
+    if icons_len > avail_for_icons && icons_len > 1.0 {
+        let ratio = (avail_for_icons / icons_len).clamp(0.55, 1.0);
+        let pad_m = (pad_main * ratio).max(6.0);
+        let sp = (spacing * ratio).max(3.0);
+        let mut c = pad_m;
+        local_slots.clear();
+        for (idx, slot) in st.slots.iter().enumerate() {
+            let scale = if slot.is_separator {
+                1.0
+            } else {
+                st.springs
+                    .get(&slot.id)
+                    .map_or(1.0, |sp_st| sp_st.value.clamp(0.8, 2.5))
+            };
+            let width = if slot.is_separator {
+                SEPARATOR_WIDTH
+            } else {
+                (base * ratio) * scale
+            };
+            let lift = if slot.is_separator || !st.config.animations.hover_lift {
+                0.0
+            } else {
+                ((scale - 1.0) * (base * ratio) * 0.5).max(0.0)
+            };
+            local_slots.push((c + width * 0.5, width, lift));
+            c += width;
+            if idx + 1 < st.slots.len() {
+                c += sp;
+            }
+        }
+        icons_len = c + pad_m;
+    }
 
     let (pill_x, pill_y, pill_w, pill_draw_h) = match st.config.position {
         DockPosition::Bottom => {
@@ -1166,8 +1208,8 @@ fn sync_window_geometry(
     st.last_widgets_h = widget_h;
     let widget_reserve = if widget_w > 0.0 {
         match st.config.position {
-            DockPosition::Bottom => widget_w + WIDGET_DIVIDER_GAP + 14.0,
-            DockPosition::Left | DockPosition::Right => widget_h + WIDGET_DIVIDER_GAP + 14.0,
+            DockPosition::Bottom => widget_w + WIDGET_DIVIDER_GAP + 10.0,
+            DockPosition::Left | DockPosition::Right => widget_h + WIDGET_DIVIDER_GAP + 10.0,
         }
     } else {
         0.0
@@ -1179,9 +1221,10 @@ fn sync_window_geometry(
     };
     let main_len = (rest_layout.total_length + mag_extra + widget_reserve + ICON_AREA_PADDING_X)
         .max(180.0)
-        .min((mon_logical_main - 24.0).max(240.0));
+        .min((mon_logical_main - 16.0).max(240.0));
 
-    let pill_h = st.config.geometry.icon_size + st.config.geometry.padding_cross * 2.0;
+    let pill_h = (st.config.geometry.icon_size + st.config.geometry.padding_cross * 2.0)
+        .max(widget_h + st.config.geometry.padding_cross * 1.4);
     st.last_pill_height_logical = pill_h;
     let cross_size = pill_h + EXTRA_LIFT_HEADROOM;
 
@@ -1393,45 +1436,68 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
         .min(pill_draw_h * 0.5)
         .min(pill_w * 0.5);
 
-    // Draw blurred wallpaper or translucent glass pill background.
+    // Draw Glass (blurred wallpaper + specular sheen), Semi-Matte (satin translucent), or Matte (solid opaque) pill.
     cr.save().ok();
     rounded_rect_path(cr, pill_x, pill_y, pill_w, pill_draw_h, radius);
     cr.clip();
 
-    if st.config.appearance.glass_mode == GlassMode::WallpaperBlur
-        && let Some(mon) = &st.last_monitor
-    {
-        let pill_phys_rect = Rect {
-            x: st.last_dock_rect.x + (pill_x * scale_f).round() as i32,
-            y: st.last_dock_rect.y + (pill_y * scale_f).round() as i32,
-            width: ((pill_w * scale_f).round() as u32).max(1),
-            height: ((pill_draw_h * scale_f).round() as u32).max(1),
-        };
-        if let Some(pb) = st.wallpaper_cache.pixbuf_for(
-            mon.geometry,
-            pill_phys_rect,
-            st.config.appearance.blur_radius,
-        ) {
-            cr.save().ok();
-            cr.translate(pill_x, pill_y);
-            cr.scale(1.0 / scale_f, 1.0 / scale_f);
-            cr.set_source_pixbuf(&pb, 0.0, 0.0);
+    let theme = st.theme_runtime.theme();
+    let is_dark = theme.is_dark;
+    let (r, g, b, _) = parse_hex_rgba(&theme.palette.dock_bg).unwrap_or((0.08, 0.1, 0.13, 1.0));
+    let opacity = st.config.appearance.opacity.clamp(0.0, 1.0);
+
+    match st.config.appearance.glass_mode {
+        GlassMode::Glass => {
+            if let Some(mon) = &st.last_monitor {
+                let pill_phys_rect = Rect {
+                    x: st.last_dock_rect.x + (pill_x * scale_f).round() as i32,
+                    y: st.last_dock_rect.y + (pill_y * scale_f).round() as i32,
+                    width: ((pill_w * scale_f).round() as u32).max(1),
+                    height: ((pill_draw_h * scale_f).round() as u32).max(1),
+                };
+                if let Some(pb) = st.wallpaper_cache.pixbuf_for(
+                    mon.geometry,
+                    pill_phys_rect,
+                    st.config.appearance.blur_radius.max(16),
+                ) {
+                    cr.save().ok();
+                    cr.translate(pill_x, pill_y);
+                    cr.scale(1.0 / scale_f, 1.0 / scale_f);
+                    cr.set_source_pixbuf(&pb, 0.0, 0.0);
+                    let _ = cr.paint();
+                    cr.restore().ok();
+                }
+            }
+            let tint_alpha = (opacity * 0.34).clamp(0.14, 0.44);
+            cr.set_source_rgba(r, g, b, tint_alpha);
             let _ = cr.paint();
-            cr.restore().ok();
+
+            let sheen = cairo::LinearGradient::new(pill_x, pill_y, pill_x, pill_y + pill_draw_h);
+            sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, if is_dark { 0.26 } else { 0.52 });
+            sheen.add_color_stop_rgba(0.32, 1.0, 1.0, 1.0, 0.05);
+            sheen.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, 0.01);
+            let _ = cr.set_source(&sheen);
+            let _ = cr.paint();
+        }
+        GlassMode::SemiMatte => {
+            let alpha = opacity.clamp(0.58, 0.86);
+            cr.set_source_rgba(r, g, b, alpha);
+            let _ = cr.paint();
+
+            let satin = cairo::LinearGradient::new(pill_x, pill_y, pill_x, pill_y + pill_draw_h);
+            satin.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, if is_dark { 0.11 } else { 0.26 });
+            satin.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, 0.0);
+            let _ = cr.set_source(&satin);
+            let _ = cr.paint();
+        }
+        GlassMode::Matte => {
+            cr.set_source_rgba(r, g, b, 1.0);
+            let _ = cr.paint();
         }
     }
-
-    let theme = st.theme_runtime.theme();
-    let (r, g, b, _) = parse_hex_rgba(&theme.palette.dock_bg).unwrap_or((0.08, 0.1, 0.13, 1.0));
-    let alpha = match st.config.appearance.glass_mode {
-        GlassMode::WallpaperBlur => (st.config.appearance.opacity * 0.52).clamp(0.22, 0.72),
-        GlassMode::Translucent => st.config.appearance.opacity.clamp(0.32, 0.96),
-    };
-    cr.set_source_rgba(r, g, b, alpha);
-    let _ = cr.paint();
     cr.restore().ok();
 
-    // Specular border.
+    // Outer border.
     rounded_rect_path(
         cr,
         pill_x + 0.5,
@@ -1445,6 +1511,37 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
     cr.set_source_rgba(br, bg, bb, ba);
     cr.set_line_width(theme.tokens.border_width_px.max(1.0));
     let _ = cr.stroke();
+
+    // Inner specular glass rim for Glass and subtle top hairline for SemiMatte.
+    match st.config.appearance.glass_mode {
+        GlassMode::Glass => {
+            rounded_rect_path(
+                cr,
+                pill_x + 1.5,
+                pill_y + 1.5,
+                (pill_w - 3.0).max(1.0),
+                (pill_draw_h - 3.0).max(1.0),
+                (radius - 1.0).max(1.0),
+            );
+            cr.set_source_rgba(1.0, 1.0, 1.0, if is_dark { 0.26 } else { 0.72 });
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+        }
+        GlassMode::SemiMatte => {
+            rounded_rect_path(
+                cr,
+                pill_x + 1.5,
+                pill_y + 1.5,
+                (pill_w - 3.0).max(1.0),
+                (pill_draw_h - 3.0).max(1.0),
+                (radius - 1.0).max(1.0),
+            );
+            cr.set_source_rgba(1.0, 1.0, 1.0, if is_dark { 0.10 } else { 0.35 });
+            cr.set_line_width(0.8);
+            let _ = cr.stroke();
+        }
+        GlassMode::Matte => {}
+    }
 
     // Subtle divider before widget chips when widgets are present.
     if widget_w > 0.0 && st.config.position == DockPosition::Bottom {
@@ -1917,6 +2014,13 @@ fn handle_right_click(
         4,
         4,
     ));
+    let st_setup = Rc::clone(st_rc);
+    let app_setup = app.clone();
+    let dock_win_w = dock_win.clone();
+    let da_w = da.clone();
+    let wb_w = Rc::clone(wb_rc);
+    let ab_w = ab.clone();
+
     let st_settings = Rc::clone(st_rc);
     let app_settings = app.clone();
     let dock_win_s = dock_win.clone();
@@ -1933,6 +2037,9 @@ fn handle_right_click(
         da,
         bg_rect,
         pop_pos,
+        Rc::new(move || {
+            open_setup_wizard(&app_setup, &dock_win_w, &da_w, &st_setup, &wb_w, &ab_w);
+        }),
         Rc::new(move || {
             open_settings_dialog(
                 &app_settings,
@@ -1954,6 +2061,82 @@ fn handle_right_click(
             app_quit.quit();
         }),
     );
+}
+
+fn apply_updated_config(
+    updated: &IskeleConfig,
+    st_rc: &Rc<RefCell<SharedState>>,
+    dock_win: &gtk4::ApplicationWindow,
+    da: &gtk4::DrawingArea,
+    wb_rc: &Rc<RefCell<WidgetsBar>>,
+    ab: &gtk4::Box,
+) {
+    let mut s = st_rc.borrow_mut();
+    s.config = updated.clone();
+    s.theme_runtime.apply(&updated.appearance);
+    s.icon_cache.clear();
+    s.wallpaper_cache.invalidate();
+    s.leave_grace_started = None;
+    let worker = Rc::clone(&s.worker);
+    {
+        let mut bar = wb_rc.borrow_mut();
+        bar.set_flyout_position(flyout_position(updated.position));
+        bar.set_orientation(match updated.position {
+            DockPosition::Bottom => gtk4::Orientation::Horizontal,
+            DockPosition::Left | DockPosition::Right => gtk4::Orientation::Vertical,
+        });
+        bar.set_placements(&updated.dock_widgets, &worker);
+    }
+    rebuild_slots(&mut s);
+    let shell = Rc::clone(&s.shell);
+    if let Some(mon) = s.last_monitor.clone()
+        && let Some(strip) = s.top_strip.as_mut()
+    {
+        strip.apply_config(&updated.top_strip, &worker, &shell, &mon);
+    }
+    if let Some(xid) = window_xid(dock_win) {
+        sync_window_geometry(dock_win, xid, &mut s, &wb_rc.borrow(), da, ab);
+    }
+    da.queue_draw();
+}
+
+fn open_setup_wizard(
+    app: &gtk4::Application,
+    dock_win: &gtk4::ApplicationWindow,
+    da: &gtk4::DrawingArea,
+    st_rc: &Rc<RefCell<SharedState>>,
+    wb_rc: &Rc<RefCell<WidgetsBar>>,
+    ab: &gtk4::Box,
+) {
+    let mut st = st_rc.borrow_mut();
+    if let Some(existing) = &st.setup_win {
+        existing.present();
+        return;
+    }
+
+    let cfg = st.config.clone();
+    let st_cb = Rc::clone(st_rc);
+    let dock_win_cb = dock_win.clone();
+    let da_cb = da.clone();
+    let wb_cb = Rc::clone(wb_rc);
+    let ab_cb = ab.clone();
+
+    let wizard_win = crate::onboarding::build_onboarding_window(
+        app,
+        cfg,
+        Box::new(move |final_cfg: IskeleConfig| {
+            let _ = save_config(&default_config_path(), &final_cfg);
+            apply_updated_config(&final_cfg, &st_cb, &dock_win_cb, &da_cb, &wb_cb, &ab_cb);
+        }),
+    );
+
+    let st_close = Rc::clone(st_rc);
+    wizard_win.connect_close_request(move |_| {
+        st_close.borrow_mut().setup_win = None;
+        glib::Propagation::Proceed
+    });
+    wizard_win.present();
+    st.setup_win = Some(wizard_win);
 }
 
 fn open_settings_dialog(
@@ -1981,29 +2164,7 @@ fn open_settings_dialog(
         app,
         cfg,
         Some(Box::new(move |updated: &IskeleConfig| {
-            let mut s = st_cb.borrow_mut();
-            s.config = updated.clone();
-            s.theme_runtime.apply(&updated.appearance);
-            s.icon_cache.clear();
-            s.wallpaper_cache.invalidate();
-            s.leave_grace_started = None;
-            let worker = Rc::clone(&s.worker);
-            {
-                let mut bar = wb_cb.borrow_mut();
-                bar.set_flyout_position(flyout_position(updated.position));
-                bar.set_placements(&updated.dock_widgets, &worker);
-            }
-            rebuild_slots(&mut s);
-            let shell = Rc::clone(&s.shell);
-            if let Some(mon) = s.last_monitor.clone()
-                && let Some(strip) = s.top_strip.as_mut()
-            {
-                strip.apply_config(&updated.top_strip, &worker, &shell, &mon);
-            }
-            if let Some(xid) = window_xid(&dock_win_cb) {
-                sync_window_geometry(&dock_win_cb, xid, &mut s, &wb_cb.borrow(), &da_cb, &ab_cb);
-            }
-            da_cb.queue_draw();
+            apply_updated_config(updated, &st_cb, &dock_win_cb, &da_cb, &wb_cb, &ab_cb);
         })),
     );
 

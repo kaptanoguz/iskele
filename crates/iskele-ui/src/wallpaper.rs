@@ -115,7 +115,23 @@ struct CacheKey {
     blur_radius: u32,
 }
 
-/// Caches blurred wallpaper crop pixbufs for [`iskele_core::GlassMode::WallpaperBlur`].
+/// Boosts color saturation on an RGBA8888 buffer in-place for vibrant glass rendering.
+pub fn boost_saturation_rgba(rgba: &mut [u8], factor: f32) {
+    if (factor - 1.0).abs() < 1e-3 {
+        return;
+    }
+    for px in rgba.chunks_exact_mut(4) {
+        let r = f32::from(px[0]);
+        let g = f32::from(px[1]);
+        let b = f32::from(px[2]);
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        px[0] = (lum + (r - lum) * factor).round().clamp(0.0, 255.0) as u8;
+        px[1] = (lum + (g - lum) * factor).round().clamp(0.0, 255.0) as u8;
+        px[2] = (lum + (b - lum) * factor).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+/// Caches blurred wallpaper crop pixbufs for [`iskele_core::GlassMode::Glass`].
 #[derive(Default)]
 pub struct WallpaperGlassCache {
     cached_key: Option<CacheKey>,
@@ -232,6 +248,7 @@ fn build_blurred_crop(
         h_usize,
         (blur_radius as usize / 2).max(1),
     );
+    boost_saturation_rgba(&mut tight, 1.14);
     let blurred_small = Pixbuf::from_bytes(
         &gtk4::glib::Bytes::from_owned(tight),
         Colorspace::Rgb,
@@ -266,5 +283,18 @@ mod tests {
         assert!(buf[center] < 255);
         assert!(buf[center] > 0);
         assert!(buf[(4 * 8 + 3) * 4] > 0);
+    }
+
+    #[test]
+    fn boost_saturation_increases_chroma_and_preserves_gray() {
+        let mut buf = vec![
+            180, 100, 80, 255, // colored
+            128, 128, 128, 255, // gray
+        ];
+        let orig_spread = i32::from(buf[0]) - i32::from(buf[2]);
+        boost_saturation_rgba(&mut buf, 1.25);
+        let new_spread = i32::from(buf[0]) - i32::from(buf[2]);
+        assert!(new_spread > orig_spread);
+        assert_eq!(&buf[4..8], &[128, 128, 128, 255]);
     }
 }
