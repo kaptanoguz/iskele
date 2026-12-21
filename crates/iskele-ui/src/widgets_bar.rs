@@ -193,6 +193,10 @@ pub struct WidgetsBar {
     on_set_weather_city: OptionalCitySlot,
     history: Rc<RefCell<TelemetryHistory>>,
     cards: Vec<CardHandle>,
+    built_placements: Vec<WidgetPlacement>,
+    built_orientation: gtk4::Orientation,
+    built_flyout_position: gtk4::PositionType,
+    has_built: bool,
 }
 
 impl WidgetsBar {
@@ -220,6 +224,10 @@ impl WidgetsBar {
             on_set_weather_city: Rc::new(RefCell::new(None)),
             history: Rc::new(RefCell::new(TelemetryHistory::default())),
             cards: Vec::new(),
+            built_placements: Vec::new(),
+            built_orientation: orientation,
+            built_flyout_position: flyout_position,
+            has_built: false,
         };
         bar.set_placements(placements, worker);
         bar
@@ -248,6 +256,10 @@ impl WidgetsBar {
             on_set_weather_city: Rc::new(RefCell::new(None)),
             history: Rc::new(RefCell::new(TelemetryHistory::default())),
             cards: Vec::new(),
+            built_placements: Vec::new(),
+            built_orientation: gtk4::Orientation::Horizontal,
+            built_flyout_position: flyout_position,
+            has_built: false,
         };
         bar.set_placements(placements, worker);
         bar
@@ -314,13 +326,24 @@ impl WidgetsBar {
 
     /// Rebuilds widget cards when `WidgetPlacement` configuration changes.
     pub fn set_placements(&mut self, placements: &[WidgetPlacement], worker: &Rc<WidgetWorker>) {
+        let enabled: Vec<WidgetPlacement> =
+            placements.iter().filter(|p| p.enabled).cloned().collect();
+        if self.has_built
+            && self.built_placements == enabled
+            && self.built_orientation == self.orientation
+            && self.built_flyout_position == self.flyout_position
+        {
+            return;
+        }
+
         while let Some(child) = self.container.first_child() {
+            unparent_descendant_popovers(&child);
             self.container.remove(&child);
         }
         self.cards.clear();
 
         let is_horizontal = self.orientation == gtk4::Orientation::Horizontal;
-        for placement in placements.iter().filter(|p| p.enabled) {
+        for placement in &enabled {
             let (root, handle) = if self.strip_mode || !is_horizontal {
                 self.build_compact_chip(placement, worker)
             } else {
@@ -329,6 +352,11 @@ impl WidgetsBar {
             self.container.append(&root);
             self.cards.push(handle);
         }
+
+        self.built_placements = enabled;
+        self.built_orientation = self.orientation;
+        self.built_flyout_position = self.flyout_position;
+        self.has_built = true;
     }
 
     /// Refreshes all cards/chips and updates telemetry sparkline histories from latest snapshots.
@@ -747,6 +775,22 @@ impl WidgetsBar {
             WidgetId::BluetoothBattery => build_bt_battery_card(pos, worker, env),
             WidgetId::Tray => build_tray_card(pos, worker, env),
         }
+    }
+}
+
+fn unparent_descendant_popovers(root: &gtk4::Widget) {
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        let next = c.next_sibling();
+        if let Some(pop) = c.downcast_ref::<gtk4::Popover>() {
+            pop.popdown();
+            if pop.parent().is_some() {
+                pop.unparent();
+            }
+        } else {
+            unparent_descendant_popovers(&c);
+        }
+        child = next;
     }
 }
 

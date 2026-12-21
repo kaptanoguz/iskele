@@ -27,6 +27,18 @@ fn styled_popover(
     pointing_to: Option<gdk::Rectangle>,
     position: gtk4::PositionType,
 ) -> (gtk4::Popover, gtk4::Box) {
+    // Remove any already-hidden stale popovers attached to the same anchor widget.
+    let mut child = anchor.first_child();
+    while let Some(c) = child {
+        let next = c.next_sibling();
+        if let Some(existing) = c.downcast_ref::<gtk4::Popover>()
+            && !existing.is_visible()
+        {
+            existing.unparent();
+        }
+        child = next;
+    }
+
     let pop = gtk4::Popover::builder().has_arrow(false).build();
     pop.add_css_class("iskele-popover");
     pop.set_parent(anchor);
@@ -56,8 +68,17 @@ fn styled_popover(
     card.append(&inner);
     pop.set_child(Some(&card));
 
-    pop.connect_closed(|p| {
-        p.unparent();
+    // Defer unparenting to idle so GTK finishes internal popdown/autohide callbacks first.
+    let pop_weak = pop.downgrade();
+    pop.connect_closed(move |_| {
+        let pw = pop_weak.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(p) = pw.upgrade()
+                && p.parent().is_some()
+            {
+                p.unparent();
+            }
+        });
     });
 
     (pop, inner)
