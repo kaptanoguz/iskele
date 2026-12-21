@@ -1,6 +1,7 @@
 //! Interactive GTK 4.14 popover flyouts for previews, Jump Lists, stacks, trash, and widgets.
 
 use crate::launcher::{launch_desktop_action, launch_desktop_app, open_path_xdg, open_uri_xdg};
+use crate::theme_runtime::ThemeCairoColors;
 use crate::widget_worker::WidgetWorker;
 use gtk4::cairo;
 use gtk4::gdk;
@@ -18,7 +19,7 @@ use iskele_theme::DefaultThemeProvider;
 use iskele_x11::X11Shell;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -113,7 +114,7 @@ pub fn show_window_previews(
             .spacing(6)
             .width_request(180)
             .build();
-        card.add_css_class("iskele-preview-card");
+        card.add_css_class("iskele-dash-card");
 
         let top_bar = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -133,8 +134,9 @@ pub fn show_window_previews(
         win_label.add_css_class("iskele-flyout-muted");
         top_bar.append(&win_label);
 
-        let close_btn = gtk4::Button::with_label("×");
-        close_btn.add_css_class("flat");
+        let close_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+        close_btn.add_css_class("iskele-menu-row");
+        close_btn.set_tooltip_text(Some("Close window"));
         let shell_close = Rc::clone(shell);
         let wid = win.id;
         let pop_close = pop.clone();
@@ -214,6 +216,7 @@ pub fn show_app_jump_list(
     callbacks: AppMenuCallbacks,
 ) {
     let (pop, inner) = styled_popover(anchor, pointing_to, position);
+    inner.set_width_request(276);
 
     let title = app.map_or_else(
         || {
@@ -223,13 +226,52 @@ pub fn show_app_jump_list(
         },
         |a| a.name.clone(),
     );
-    let header = gtk4::Label::builder().label(&title).xalign(0.0).build();
-    header.add_css_class("iskele-flyout-title");
-    inner.append(&header);
+
+    let status_sub = match (is_pinned, windows.len()) {
+        (true, 0) => "Pinned application".to_owned(),
+        (true, 1) => "Pinned · 1 window open".to_owned(),
+        (true, n) => format!("Pinned · {n} windows open"),
+        (false, 1) => "Running · 1 window open".to_owned(),
+        (false, n) => format!("Running · {n} windows open"),
+    };
+
+    let header_card = dash_card(4);
+    let header_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(10)
+        .build();
+    let app_icon = gtk4::Image::from_icon_name(
+        app.and_then(|a| a.icon.as_deref())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("application-x-executable"),
+    );
+    app_icon.set_pixel_size(32);
+    header_row.append(&app_icon);
+    let header_text = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(1)
+        .valign(gtk4::Align::Center)
+        .hexpand(true)
+        .build();
+    let title_lbl = gtk4::Label::builder()
+        .label(&title)
+        .xalign(0.0)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .build();
+    title_lbl.add_css_class("iskele-flyout-title");
+    let sub_lbl = gtk4::Label::builder()
+        .label(&status_sub)
+        .xalign(0.0)
+        .build();
+    sub_lbl.add_css_class("iskele-flyout-muted");
+    header_text.append(&title_lbl);
+    header_text.append(&sub_lbl);
+    header_row.append(&header_text);
+    header_card.append(&header_row);
+    inner.append(&header_card);
 
     if let Some(app_entry) = app {
-        let launch_btn = gtk4::Button::with_label("Open New Instance");
-        launch_btn.add_css_class("flat");
+        let launch_btn = iconic_menu_row("window-new-symbolic", "Open New Instance");
         let app_clone = app_entry.clone();
         let pop_c = pop.clone();
         launch_btn.connect_clicked(move |_| {
@@ -239,8 +281,12 @@ pub fn show_app_jump_list(
         inner.append(&launch_btn);
 
         for action in &app_entry.actions {
-            let btn = gtk4::Button::with_label(&action.name);
-            btn.add_css_class("flat");
+            let icon = action
+                .icon
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("media-playback-start-symbolic");
+            let btn = iconic_menu_row(icon, &action.name);
             let act = action.clone();
             let pop_c = pop.clone();
             btn.connect_clicked(move |_| {
@@ -254,15 +300,14 @@ pub fn show_app_jump_list(
     if !recent.is_empty() {
         inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
         let rec_lbl = gtk4::Label::builder()
-            .label("Recent Files")
+            .label("RECENT FILES")
             .xalign(0.0)
             .build();
-        rec_lbl.add_css_class("iskele-flyout-muted");
+        rec_lbl.add_css_class("iskele-dash-heading");
         inner.append(&rec_lbl);
 
         for file in recent.iter().take(5) {
-            let btn = gtk4::Button::with_label(&file.display_name);
-            btn.add_css_class("flat");
+            let btn = iconic_menu_row("document-open-recent-symbolic", &file.display_name);
             let path = file.path.clone();
             let pop_c = pop.clone();
             btn.connect_clicked(move |_| {
@@ -275,45 +320,72 @@ pub fn show_app_jump_list(
 
     if !windows.is_empty() {
         inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        let win_hdr = gtk4::Label::builder()
+            .label("OPEN WINDOWS")
+            .xalign(0.0)
+            .build();
+        win_hdr.add_css_class("iskele-dash-heading");
+        inner.append(&win_hdr);
+
         for win in windows.iter().take(4) {
-            let btn = gtk4::Button::with_label(&format!("Focus: {}", win.title));
-            btn.add_css_class("flat");
+            let win_row = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(4)
+                .build();
+            let label = if win.title.is_empty() {
+                win.wm_class.as_str()
+            } else {
+                win.title.as_str()
+            };
+            let focus_btn = iconic_menu_row("focus-windows-symbolic", label);
+            focus_btn.set_hexpand(true);
             let wid = win.id;
             let sh = Rc::clone(shell);
             let pop_c = pop.clone();
-            btn.connect_clicked(move |_| {
+            focus_btn.connect_clicked(move |_| {
                 let _ = sh.focus_window(wid);
                 pop_c.popdown();
             });
-            inner.append(&btn);
+            let close_one = gtk4::Button::from_icon_name("window-close-symbolic");
+            close_one.add_css_class("iskele-menu-row");
+            close_one.set_tooltip_text(Some("Close window"));
+            let sh_cl = Rc::clone(shell);
+            let pop_cl = pop.clone();
+            close_one.connect_clicked(move |_| {
+                let _ = sh_cl.close_window(wid);
+                pop_cl.popdown();
+            });
+            win_row.append(&focus_btn);
+            win_row.append(&close_one);
+            inner.append(&win_row);
         }
 
-        let close_all = gtk4::Button::with_label(if windows.len() > 1 {
-            "Close All Windows"
-        } else {
-            "Close Window"
-        });
-        close_all.add_css_class("flat");
-        let wids: Vec<WindowId> = windows.iter().map(|w| w.id).collect();
-        let sh = Rc::clone(shell);
-        let pop_c = pop.clone();
-        close_all.connect_clicked(move |_| {
-            for wid in &wids {
-                let _ = sh.close_window(*wid);
-            }
-            pop_c.popdown();
-        });
-        inner.append(&close_all);
+        if windows.len() > 1 {
+            let close_all = iconic_menu_row("window-close-symbolic", "Close All Windows");
+            close_all.add_css_class("destructive-action");
+            let wids: Vec<WindowId> = windows.iter().map(|w| w.id).collect();
+            let sh = Rc::clone(shell);
+            let pop_c = pop.clone();
+            close_all.connect_clicked(move |_| {
+                for wid in &wids {
+                    let _ = sh.close_window(*wid);
+                }
+                pop_c.popdown();
+            });
+            inner.append(&close_all);
+        }
     }
 
     if app.is_some() {
         inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
-        let pin_btn = gtk4::Button::with_label(if is_pinned {
-            "Unpin from Dock"
-        } else {
-            "Pin to Dock"
-        });
-        pin_btn.add_css_class("flat");
+        let pin_btn = iconic_menu_row(
+            "view-pin-symbolic",
+            if is_pinned {
+                "Unpin from Dock"
+            } else {
+                "Pin to Dock"
+            },
+        );
         let id = slot_id.to_owned();
         let pop_c = pop.clone();
         pin_btn.connect_clicked(move |_| {
@@ -326,9 +398,9 @@ pub fn show_app_jump_list(
             let move_row = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
                 .spacing(6)
+                .homogeneous(true)
                 .build();
-            let left_btn = gtk4::Button::with_label("← Move");
-            left_btn.add_css_class("flat");
+            let left_btn = make_seg_icon_button("go-previous-symbolic", "Move Left");
             let id_l = slot_id.to_owned();
             let pop_l = pop.clone();
             left_btn.connect_clicked(move |_| {
@@ -336,8 +408,7 @@ pub fn show_app_jump_list(
                 pop_l.popdown();
             });
 
-            let right_btn = gtk4::Button::with_label("Move →");
-            right_btn.add_css_class("flat");
+            let right_btn = make_seg_icon_button("go-next-symbolic", "Move Right");
             let id_r = slot_id.to_owned();
             let pop_r = pop.clone();
             right_btn.connect_clicked(move |_| {
@@ -365,7 +436,18 @@ pub fn show_app_jump_list(
     pop.popup();
 }
 
-/// Shows a Folder Stack popover listing directory entries.
+type RenderSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
+struct FolderBrowserState {
+    root_path: PathBuf,
+    current_path: PathBuf,
+    root_label: String,
+    view_mode: FolderStackViewMode,
+    sort: StackSort,
+    query: String,
+}
+
+/// Shows a theme-matched mini file manager popover for Folder Stacks (e.g. Downloads).
 pub fn show_folder_stack(
     anchor: &impl IsA<gtk4::Widget>,
     pointing_to: Option<gdk::Rectangle>,
@@ -375,51 +457,436 @@ pub fn show_folder_stack(
     view_mode: FolderStackViewMode,
 ) {
     let (pop, inner) = styled_popover(anchor, pointing_to, position);
-    let header = gtk4::Label::builder().label(label).xalign(0.0).build();
-    header.add_css_class("iskele-flyout-title");
-    inner.append(&header);
+    inner.set_width_request(430);
+    inner.set_spacing(8);
 
-    let entries =
-        list_folder(path, StackOptions::new(false, true, StackSort::Modified)).unwrap_or_default();
+    let initial_view = match view_mode {
+        FolderStackViewMode::List => FolderStackViewMode::List,
+        FolderStackViewMode::Grid | FolderStackViewMode::Fan => FolderStackViewMode::Grid,
+    };
 
-    let list_box = gtk4::Box::builder()
+    let state = Rc::new(RefCell::new(FolderBrowserState {
+        root_path: path.to_path_buf(),
+        current_path: path.to_path_buf(),
+        root_label: label.to_owned(),
+        view_mode: initial_view,
+        sort: StackSort::Modified,
+        query: String::new(),
+    }));
+
+    // Header toolbar
+    let header_bar = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    let back_btn = gtk4::Button::from_icon_name("go-previous-symbolic");
+    back_btn.add_css_class("iskele-menu-seg");
+    back_btn.set_tooltip_text(Some("Back to parent folder"));
+
+    let title_lbl = gtk4::Label::builder()
+        .label(label)
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .build();
+    title_lbl.add_css_class("iskele-flyout-title");
+
+    let count_badge = gtk4::Label::new(Some("0"));
+    count_badge.add_css_class("iskele-dash-badge");
+
+    let sort_btn = gtk4::Button::with_label("Newest");
+    sort_btn.add_css_class("iskele-menu-seg");
+    sort_btn.set_tooltip_text(Some("Toggle sort order"));
+
+    let grid_btn = gtk4::Button::from_icon_name("view-grid-symbolic");
+    grid_btn.add_css_class("iskele-menu-seg");
+    grid_btn.set_tooltip_text(Some("Grid view"));
+
+    let list_btn = gtk4::Button::from_icon_name("view-list-symbolic");
+    list_btn.add_css_class("iskele-menu-seg");
+    list_btn.set_tooltip_text(Some("List view"));
+
+    header_bar.append(&back_btn);
+    header_bar.append(&title_lbl);
+    header_bar.append(&count_badge);
+    header_bar.append(&sort_btn);
+    header_bar.append(&grid_btn);
+    header_bar.append(&list_btn);
+    inner.append(&header_bar);
+
+    // Filter bar
+    let search_entry = gtk4::Entry::builder()
+        .placeholder_text("Filter files…")
+        .hexpand(true)
+        .build();
+    inner.append(&search_entry);
+
+    // Scrollable file list / grid inside a themed card
+    let content_card = dash_card(0);
+    let content_host = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(4)
-        .width_request(match view_mode {
-            FolderStackViewMode::Grid => 280,
-            FolderStackViewMode::Fan | FolderStackViewMode::List => 240,
-        })
         .build();
+    let scroll = gtk4::ScrolledWindow::builder()
+        .max_content_height(360)
+        .propagate_natural_height(true)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .child(&content_host)
+        .build();
+    content_card.append(&scroll);
+    inner.append(&content_card);
 
-    for entry in entries.into_iter().take(12) {
-        let prefix = if entry.is_dir { "📁" } else { "📄" };
-        let btn = gtk4::Button::with_label(&format!("{prefix} {}", entry.name));
-        btn.add_css_class("flat");
-        let target = entry.path;
+    // Footer bar
+    let footer = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let path_lbl = gtk4::Label::builder()
+        .label(shorten_home_path(path))
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::Start)
+        .build();
+    path_lbl.add_css_class("iskele-flyout-muted");
+    let open_dir_btn = make_seg_icon_button("system-file-manager-symbolic", "Open in Files");
+    footer.append(&path_lbl);
+    footer.append(&open_dir_btn);
+    inner.append(&footer);
+
+    let rerender: RenderSlot = Rc::new(RefCell::new(None));
+    let render_fn: Rc<dyn Fn()> = {
+        let state = Rc::clone(&state);
+        let back_btn = back_btn.clone();
+        let title_lbl = title_lbl.clone();
+        let count_badge = count_badge.clone();
+        let sort_btn = sort_btn.clone();
+        let grid_btn = grid_btn.clone();
+        let list_btn = list_btn.clone();
+        let search_entry = search_entry.clone();
+        let content_host = content_host.clone();
+        let path_lbl = path_lbl.clone();
+        let pop = pop.clone();
+        let rerender_slot = Rc::clone(&rerender);
+
+        Rc::new(move || {
+            let (cur_path, root_path, root_label, view_mode, sort, query) = {
+                let s = state.borrow();
+                (
+                    s.current_path.clone(),
+                    s.root_path.clone(),
+                    s.root_label.clone(),
+                    s.view_mode,
+                    s.sort,
+                    s.query.clone(),
+                )
+            };
+
+            back_btn.set_sensitive(cur_path != root_path);
+            let display_title = if cur_path == root_path {
+                root_label
+            } else {
+                cur_path.file_name().map_or_else(
+                    || cur_path.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                )
+            };
+            title_lbl.set_text(&display_title);
+            path_lbl.set_text(&shorten_home_path(&cur_path));
+            sort_btn.set_label(match sort {
+                StackSort::Modified => "Newest",
+                StackSort::Name => "Name",
+            });
+            set_css_active(
+                &grid_btn,
+                "iskele-menu-seg-active",
+                view_mode == FolderStackViewMode::Grid,
+            );
+            set_css_active(
+                &list_btn,
+                "iskele-menu-seg-active",
+                view_mode == FolderStackViewMode::List,
+            );
+
+            let entries =
+                list_folder(&cur_path, StackOptions::new(false, true, sort)).unwrap_or_default();
+            let q = query.trim().to_ascii_lowercase();
+            let filtered: Vec<_> = entries
+                .into_iter()
+                .filter(|e| q.is_empty() || e.name.to_ascii_lowercase().contains(&q))
+                .take(120)
+                .collect();
+
+            count_badge.set_text(&if filtered.len() == 1 {
+                "1 item".to_owned()
+            } else {
+                format!("{} items", filtered.len())
+            });
+
+            while let Some(child) = content_host.first_child() {
+                content_host.remove(&child);
+            }
+
+            if filtered.is_empty() {
+                let empty_box = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .spacing(6)
+                    .halign(gtk4::Align::Center)
+                    .valign(gtk4::Align::Center)
+                    .margin_top(32)
+                    .margin_bottom(32)
+                    .build();
+                let icon = gtk4::Image::from_icon_name("folder-open-symbolic");
+                icon.set_pixel_size(32);
+                let msg = gtk4::Label::new(Some(if q.is_empty() {
+                    "Folder is empty"
+                } else {
+                    "No matching files"
+                }));
+                msg.add_css_class("iskele-flyout-muted");
+                empty_box.append(&icon);
+                empty_box.append(&msg);
+                content_host.append(&empty_box);
+                return;
+            }
+
+            match view_mode {
+                FolderStackViewMode::List => {
+                    let list = gtk4::Box::builder()
+                        .orientation(gtk4::Orientation::Vertical)
+                        .spacing(3)
+                        .build();
+                    for entry in filtered {
+                        let btn = gtk4::Button::new();
+                        btn.add_css_class("iskele-fm-row");
+                        let row = gtk4::Box::builder()
+                            .orientation(gtk4::Orientation::Horizontal)
+                            .spacing(10)
+                            .build();
+                        let icon = gtk4::Image::from_icon_name(
+                            entry.icon_name.as_deref().unwrap_or("text-x-generic"),
+                        );
+                        icon.set_pixel_size(24);
+                        row.append(&icon);
+
+                        let col = gtk4::Box::builder()
+                            .orientation(gtk4::Orientation::Vertical)
+                            .spacing(1)
+                            .hexpand(true)
+                            .valign(gtk4::Align::Center)
+                            .build();
+                        let name_lbl = gtk4::Label::builder()
+                            .label(&entry.name)
+                            .xalign(0.0)
+                            .ellipsize(gtk4::pango::EllipsizeMode::End)
+                            .build();
+                        name_lbl.add_css_class("iskele-dash-metric");
+                        let meta_text = if entry.is_dir {
+                            "Folder".to_owned()
+                        } else {
+                            format!(
+                                "{} · {}",
+                                format_file_size(entry.size_bytes),
+                                format_short_date(entry.modified_epoch)
+                            )
+                        };
+                        let meta_lbl = gtk4::Label::builder().label(&meta_text).xalign(0.0).build();
+                        meta_lbl.add_css_class("iskele-flyout-muted");
+                        col.append(&name_lbl);
+                        col.append(&meta_lbl);
+                        row.append(&col);
+
+                        if entry.is_dir {
+                            row.append(&gtk4::Image::from_icon_name("go-next-symbolic"));
+                        }
+                        btn.set_child(Some(&row));
+
+                        let target = entry.path;
+                        if entry.is_dir {
+                            let st_nav = Rc::clone(&state);
+                            let se_nav = search_entry.clone();
+                            let rr_nav = Rc::clone(&rerender_slot);
+                            btn.connect_clicked(move |_| {
+                                {
+                                    let mut s = st_nav.borrow_mut();
+                                    s.current_path.clone_from(&target);
+                                    s.query.clear();
+                                }
+                                se_nav.set_text("");
+                                if let Some(f) = rr_nav.borrow().clone() {
+                                    f();
+                                }
+                            });
+                        } else {
+                            let pop_c = pop.clone();
+                            btn.connect_clicked(move |_| {
+                                let _ = open_path_xdg(&target);
+                                pop_c.popdown();
+                            });
+                        }
+                        list.append(&btn);
+                    }
+                    content_host.append(&list);
+                }
+                FolderStackViewMode::Grid | FolderStackViewMode::Fan => {
+                    let flow = gtk4::FlowBox::builder()
+                        .min_children_per_line(3)
+                        .max_children_per_line(3)
+                        .homogeneous(true)
+                        .column_spacing(6)
+                        .row_spacing(6)
+                        .selection_mode(gtk4::SelectionMode::None)
+                        .build();
+                    for entry in filtered {
+                        let btn = gtk4::Button::builder().width_request(120).build();
+                        btn.add_css_class("iskele-fm-tile");
+                        let col = gtk4::Box::builder()
+                            .orientation(gtk4::Orientation::Vertical)
+                            .spacing(4)
+                            .halign(gtk4::Align::Center)
+                            .valign(gtk4::Align::Center)
+                            .build();
+                        let icon = gtk4::Image::from_icon_name(
+                            entry.icon_name.as_deref().unwrap_or("text-x-generic"),
+                        );
+                        icon.set_pixel_size(36);
+                        let name_lbl = gtk4::Label::builder()
+                            .label(&entry.name)
+                            .justify(gtk4::Justification::Center)
+                            .wrap(true)
+                            .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                            .lines(2)
+                            .ellipsize(gtk4::pango::EllipsizeMode::End)
+                            .max_width_chars(14)
+                            .build();
+                        name_lbl.add_css_class("iskele-wcard-title");
+                        let sub_lbl = gtk4::Label::new(Some(&if entry.is_dir {
+                            "Folder".to_owned()
+                        } else {
+                            format_file_size(entry.size_bytes)
+                        }));
+                        sub_lbl.add_css_class("iskele-flyout-muted");
+                        col.append(&icon);
+                        col.append(&name_lbl);
+                        col.append(&sub_lbl);
+                        btn.set_child(Some(&col));
+                        btn.set_tooltip_text(Some(&entry.name));
+
+                        let target = entry.path;
+                        if entry.is_dir {
+                            let st_nav = Rc::clone(&state);
+                            let se_nav = search_entry.clone();
+                            let rr_nav = Rc::clone(&rerender_slot);
+                            btn.connect_clicked(move |_| {
+                                {
+                                    let mut s = st_nav.borrow_mut();
+                                    s.current_path.clone_from(&target);
+                                    s.query.clear();
+                                }
+                                se_nav.set_text("");
+                                if let Some(f) = rr_nav.borrow().clone() {
+                                    f();
+                                }
+                            });
+                        } else {
+                            let pop_c = pop.clone();
+                            btn.connect_clicked(move |_| {
+                                let _ = open_path_xdg(&target);
+                                pop_c.popdown();
+                            });
+                        }
+                        flow.insert(&btn, -1);
+                    }
+                    content_host.append(&flow);
+                }
+            }
+        })
+    };
+
+    *rerender.borrow_mut() = Some(Rc::clone(&render_fn));
+    render_fn();
+
+    {
+        let st_b = Rc::clone(&state);
+        let se_b = search_entry.clone();
+        let rf = Rc::clone(&render_fn);
+        back_btn.connect_clicked(move |_| {
+            let changed = {
+                let mut s = st_b.borrow_mut();
+                if s.current_path != s.root_path
+                    && let Some(parent) = s.current_path.parent()
+                {
+                    s.current_path = parent.to_path_buf();
+                    s.query.clear();
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                se_b.set_text("");
+                rf();
+            }
+        });
+    }
+    {
+        let st_s = Rc::clone(&state);
+        let rf = Rc::clone(&render_fn);
+        sort_btn.connect_clicked(move |_| {
+            {
+                let mut s = st_s.borrow_mut();
+                s.sort = match s.sort {
+                    StackSort::Modified => StackSort::Name,
+                    StackSort::Name => StackSort::Modified,
+                };
+            }
+            rf();
+        });
+    }
+    {
+        let st_g = Rc::clone(&state);
+        let rf = Rc::clone(&render_fn);
+        grid_btn.connect_clicked(move |_| {
+            st_g.borrow_mut().view_mode = FolderStackViewMode::Grid;
+            rf();
+        });
+    }
+    {
+        let st_l = Rc::clone(&state);
+        let rf = Rc::clone(&render_fn);
+        list_btn.connect_clicked(move |_| {
+            st_l.borrow_mut().view_mode = FolderStackViewMode::List;
+            rf();
+        });
+    }
+    {
+        let st_q = Rc::clone(&state);
+        let rf = Rc::clone(&render_fn);
+        search_entry.connect_changed(move |e| {
+            let next = e.text().to_string();
+            let changed = {
+                let mut s = st_q.borrow_mut();
+                if s.query == next {
+                    false
+                } else {
+                    s.query = next;
+                    true
+                }
+            };
+            if changed {
+                rf();
+            }
+        });
+    }
+    {
+        let st_o = Rc::clone(&state);
         let pop_c = pop.clone();
-        btn.connect_clicked(move |_| {
-            let _ = open_path_xdg(&target);
+        open_dir_btn.connect_clicked(move |_| {
+            let cur = st_o.borrow().current_path.clone();
+            let _ = open_path_xdg(&cur);
             pop_c.popdown();
         });
-        list_box.append(&btn);
     }
 
-    let scroll = gtk4::ScrolledWindow::builder()
-        .max_content_height(320)
-        .propagate_natural_height(true)
-        .child(&list_box)
-        .build();
-    inner.append(&scroll);
-
-    let open_dir = gtk4::Button::with_label("Open Folder in Files");
-    open_dir.add_css_class("flat");
-    let dir_path = path.to_path_buf();
-    let pop_c = pop.clone();
-    open_dir.connect_clicked(move |_| {
-        let _ = open_path_xdg(&dir_path);
-        pop_c.popdown();
-    });
-    inner.append(&open_dir);
     pop.popup();
 }
 
@@ -433,23 +900,30 @@ pub fn show_app_group(
     repo: &impl DesktopRepository,
 ) {
     let (pop, inner) = styled_popover(anchor, pointing_to, position);
+    inner.set_width_request(264);
     let header = gtk4::Label::builder().label(label).xalign(0.0).build();
     header.add_css_class("iskele-flyout-title");
     inner.append(&header);
 
+    let card = dash_card(3);
     for id in desktop_ids {
         if let Some(app) = repo.find_by_id(id) {
-            let btn = gtk4::Button::with_label(&app.name);
-            btn.add_css_class("flat");
+            let icon = app
+                .icon
+                .as_deref()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or("application-x-executable");
+            let btn = iconic_menu_row_sized(icon, &app.name, 20);
             let app_clone = app.clone();
             let pop_c = pop.clone();
             btn.connect_clicked(move |_| {
                 let _ = launch_desktop_app(&app_clone);
                 pop_c.popdown();
             });
-            inner.append(&btn);
+            card.append(&btn);
         }
     }
+    inner.append(&card);
     pop.popup();
 }
 
@@ -460,30 +934,49 @@ pub fn show_trash_popover(
     position: gtk4::PositionType,
 ) {
     let (pop, inner) = styled_popover(anchor, pointing_to, position);
+    inner.set_width_request(256);
     let trash = FreedesktopTrash::default();
     let state = trash.state().unwrap_or_default();
 
+    let header_card = dash_card(4);
+    let hrow = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(10)
+        .build();
+    let icon = gtk4::Image::from_icon_name(if state.is_empty {
+        "user-trash-symbolic"
+    } else {
+        "user-trash-full-symbolic"
+    });
+    icon.set_pixel_size(28);
+    let col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(1)
+        .valign(gtk4::Align::Center)
+        .build();
     let header = gtk4::Label::builder().label("Trash").xalign(0.0).build();
     header.add_css_class("iskele-flyout-title");
-    inner.append(&header);
-
     let info = gtk4::Label::builder()
         .label(if state.is_empty {
             "Trash is empty".to_owned()
         } else {
             format!(
-                "{} item(s) — {:.1} MB",
+                "{} item(s) · {}",
                 state.item_count,
-                state.total_bytes as f64 / (1024.0 * 1024.0)
+                format_file_size(state.total_bytes)
             )
         })
         .xalign(0.0)
         .build();
     info.add_css_class("iskele-flyout-muted");
-    inner.append(&info);
+    col.append(&header);
+    col.append(&info);
+    hrow.append(&icon);
+    hrow.append(&col);
+    header_card.append(&hrow);
+    inner.append(&header_card);
 
-    let open_btn = gtk4::Button::with_label("Open Trash");
-    open_btn.add_css_class("flat");
+    let open_btn = iconic_menu_row("folder-open-symbolic", "Open Trash");
     let pop_o = pop.clone();
     open_btn.connect_clicked(move |_| {
         let _ = open_uri_xdg("trash:///");
@@ -492,7 +985,7 @@ pub fn show_trash_popover(
     inner.append(&open_btn);
 
     if !state.is_empty {
-        let empty_btn = gtk4::Button::with_label("Empty Trash");
+        let empty_btn = iconic_menu_row("edit-delete-symbolic", "Empty Trash");
         empty_btn.add_css_class("destructive-action");
         let pop_e = pop.clone();
         empty_btn.connect_clicked(move |_| {
@@ -509,6 +1002,7 @@ pub fn show_trash_popover(
 #[derive(Clone)]
 pub struct WidgetFlyoutContext {
     pub is_dark: bool,
+    pub colors: ThemeCairoColors,
     pub cpu_history: Vec<f32>,
     pub rx_history: Vec<u64>,
     pub tx_history: Vec<u64>,
@@ -519,8 +1013,10 @@ pub struct WidgetFlyoutContext {
 
 impl Default for WidgetFlyoutContext {
     fn default() -> Self {
+        let colors = ThemeCairoColors::default();
         Self {
-            is_dark: true,
+            is_dark: colors.is_dark,
+            colors,
             cpu_history: Vec::new(),
             rx_history: Vec::new(),
             tx_history: Vec::new(),
@@ -598,7 +1094,7 @@ pub fn show_widget_flyout_with_context<S: std::hash::BuildHasher>(
         }
         WidgetId::DayProgress => {
             inner.set_width_request(340);
-            build_day_progress_flyout(&inner, snapshots.get(&WidgetId::DayProgress), ctx.is_dark);
+            build_day_progress_flyout(&inner, snapshots.get(&WidgetId::DayProgress), &ctx.colors);
         }
         WidgetId::Stopwatch | WidgetId::Countdown | WidgetId::Focus => {
             inner.set_width_request(300);
@@ -679,7 +1175,7 @@ pub fn show_dock_context_menu(
     ctx: &DockMenuContext,
 ) {
     let (pop, inner) = styled_popover(anchor, pointing_to, position);
-    inner.set_width_request(276);
+    inner.set_width_request(296);
 
     let header_row = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -704,8 +1200,10 @@ pub fn show_dock_context_menu(
     header_row.append(&quick_settings_btn);
     inner.append(&header_row);
 
+    let appearance_card = dash_card(6);
+
     // 1-click Surface Style row
-    add_muted(&inner, "Surface Style");
+    add_muted(&appearance_card, "Surface Style");
     let surface_row = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(6)
@@ -729,10 +1227,10 @@ pub fn show_dock_context_menu(
         });
         surface_row.append(&btn);
     }
-    inner.append(&surface_row);
+    appearance_card.append(&surface_row);
 
     // 1-click Theme swatch row
-    add_muted(&inner, "Color Theme");
+    add_muted(&appearance_card, "Color Theme");
     let theme_row = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(6)
@@ -775,10 +1273,10 @@ pub fn show_dock_context_menu(
         });
         theme_row.append(&btn);
     }
-    inner.append(&theme_row);
+    appearance_card.append(&theme_row);
 
     // 1-click Visibility row
-    add_muted(&inner, "Visibility");
+    add_muted(&appearance_card, "Visibility");
     let hide_row = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(6)
@@ -802,7 +1300,8 @@ pub fn show_dock_context_menu(
         });
         hide_row.append(&btn);
     }
-    inner.append(&hide_row);
+    appearance_card.append(&hide_row);
+    inner.append(&appearance_card);
 
     inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
@@ -857,18 +1356,95 @@ pub fn show_dock_context_menu(
 }
 
 fn iconic_menu_row(icon_name: &str, label: &str) -> gtk4::Button {
+    iconic_menu_row_sized(icon_name, label, 16)
+}
+
+fn iconic_menu_row_sized(icon_name: &str, label: &str, pixel_size: i32) -> gtk4::Button {
     let btn = gtk4::Button::new();
-    btn.add_css_class("flat");
+    btn.add_css_class("iskele-menu-row");
     let row = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .spacing(8)
         .build();
     let img = gtk4::Image::from_icon_name(icon_name);
-    let lbl = gtk4::Label::builder().label(label).xalign(0.0).build();
+    img.set_pixel_size(pixel_size);
+    let lbl = gtk4::Label::builder()
+        .label(label)
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .build();
     row.append(&img);
     row.append(&lbl);
     btn.set_child(Some(&row));
     btn
+}
+
+fn make_seg_icon_button(icon_name: &str, label: &str) -> gtk4::Button {
+    let btn = gtk4::Button::new();
+    btn.add_css_class("iskele-menu-seg");
+    let row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk4::Align::Center)
+        .build();
+    let img = gtk4::Image::from_icon_name(icon_name);
+    let lbl = gtk4::Label::new(Some(label));
+    row.append(&img);
+    row.append(&lbl);
+    btn.set_child(Some(&row));
+    btn
+}
+
+fn set_css_active(widget: &impl IsA<gtk4::Widget>, class: &str, active: bool) {
+    if active {
+        widget.add_css_class(class);
+    } else {
+        widget.remove_css_class(class);
+    }
+}
+
+fn format_file_size(bytes: u64) -> String {
+    if bytes >= 1_073_741_824 {
+        format!("{:.1} GiB", bytes as f64 / 1_073_741_824.0)
+    } else if bytes >= 1_048_576 {
+        format!("{:.1} MiB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{:.0} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn shorten_home_path(path: &Path) -> String {
+    if let Some(home) = dirs::home_dir()
+        && let Ok(rel) = path.strip_prefix(&home)
+    {
+        if rel.as_os_str().is_empty() {
+            return "~".to_owned();
+        }
+        return format!("~/{}", rel.display());
+    }
+    path.display().to_string()
+}
+
+fn format_short_date(epoch_secs: i64) -> String {
+    if epoch_secs <= 0 {
+        return "—".to_owned();
+    }
+    let days = epoch_secs.div_euclid(86_400);
+    // Howard Hinnant civil-from-days algorithm (UTC YYYY-MM-DD).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe.cast_signed() + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}")
 }
 
 fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
@@ -936,7 +1512,11 @@ fn build_clock_flyout(inner: &gtk4::Box, snap: Option<&WidgetSnapshot>) {
     inner.append(&cal);
 }
 
-fn build_day_progress_flyout(inner: &gtk4::Box, snap: Option<&WidgetSnapshot>, is_dark: bool) {
+fn build_day_progress_flyout(
+    inner: &gtk4::Box,
+    snap: Option<&WidgetSnapshot>,
+    colors: &ThemeCairoColors,
+) {
     add_title(inner, "Day & Year Progress");
     add_muted(
         inner,
@@ -952,6 +1532,7 @@ fn build_day_progress_flyout(inner: &gtk4::Box, snap: Option<&WidgetSnapshot>, i
         _ => (0.0, 0.0, 0),
     };
 
+    let pal = *colors;
     let card = dash_card(8);
     let area = gtk4::DrawingArea::builder()
         .content_width(312)
@@ -965,7 +1546,7 @@ fn build_day_progress_flyout(inner: &gtk4::Box, snap: Option<&WidgetSnapshot>, i
             day_ratio,
             year_ratio,
             rem_mins,
-            is_dark,
+            &pal,
         );
     });
     card.append(&area);
@@ -979,22 +1560,29 @@ fn draw_day_progress_panel(
     day_ratio: f32,
     year_ratio: f32,
     rem_mins: u32,
-    is_dark: bool,
+    pal: &ThemeCairoColors,
 ) {
-    let text_primary = if is_dark {
-        (0.96, 0.97, 1.0, 0.95)
-    } else {
-        (0.10, 0.13, 0.19, 0.94)
-    };
-    let text_muted = if is_dark {
-        (0.75, 0.80, 0.88, 0.78)
-    } else {
-        (0.28, 0.34, 0.44, 0.85)
-    };
-    let track = if is_dark {
+    let text_primary = (
+        pal.text_primary.0,
+        pal.text_primary.1,
+        pal.text_primary.2,
+        0.96,
+    );
+    let text_muted = (
+        pal.text_secondary.0,
+        pal.text_secondary.1,
+        pal.text_secondary.2,
+        0.88,
+    );
+    let track = if pal.is_dark {
         (1.0, 1.0, 1.0, 0.13)
     } else {
-        (0.10, 0.14, 0.22, 0.12)
+        (
+            pal.text_primary.0,
+            pal.text_primary.1,
+            pal.text_primary.2,
+            0.12,
+        )
     };
 
     // Today section
@@ -1030,7 +1618,7 @@ fn draw_day_progress_panel(
         w - 4.0,
         10.0,
         f64::from(day_ratio),
-        (0.04, 0.52, 1.0),
+        pal.accent,
         track,
     );
 
@@ -1057,7 +1645,7 @@ fn draw_day_progress_panel(
             let cy = start_y + r as f64 * gap_y;
             cr.new_path();
             if idx < filled {
-                cr.set_source_rgba(0.04, 0.52, 1.0, 0.96);
+                cr.set_source_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.96);
             } else {
                 cr.set_source_rgba(track.0, track.1, track.2, track.3);
             }
@@ -1094,7 +1682,7 @@ fn draw_day_progress_panel(
         w - 4.0,
         10.0,
         f64::from(year_ratio),
-        (0.19, 0.82, 0.35),
+        pal.secondary,
         track,
     );
 }
@@ -1272,21 +1860,27 @@ fn build_media_flyout(inner: &gtk4::Box, snap: Option<&WidgetSnapshot>, worker: 
     let controls = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
         .halign(gtk4::Align::Center)
-        .spacing(12)
+        .spacing(10)
         .build();
-    let prev = gtk4::Button::with_label("⏮");
+    let prev = gtk4::Button::from_icon_name("media-skip-backward-symbolic");
+    prev.add_css_class("iskele-menu-seg");
     let w1 = Rc::clone(worker);
     prev.connect_clicked(move |_| w1.dispatch(WidgetId::Media, WidgetAction::MediaPrevious));
 
-    let play_lbl = match m.status {
-        MediaPlaybackStatus::Playing => "⏸",
-        MediaPlaybackStatus::Paused | MediaPlaybackStatus::Stopped => "▶",
+    let play_icon = match m.status {
+        MediaPlaybackStatus::Playing => "media-playback-pause-symbolic",
+        MediaPlaybackStatus::Paused | MediaPlaybackStatus::Stopped => {
+            "media-playback-start-symbolic"
+        }
     };
-    let play = gtk4::Button::with_label(play_lbl);
+    let play = gtk4::Button::from_icon_name(play_icon);
+    play.add_css_class("iskele-menu-seg");
+    play.add_css_class("iskele-menu-seg-active");
     let w2 = Rc::clone(worker);
     play.connect_clicked(move |_| w2.dispatch(WidgetId::Media, WidgetAction::MediaPlayPause));
 
-    let next = gtk4::Button::with_label("⏭");
+    let next = gtk4::Button::from_icon_name("media-skip-forward-symbolic");
+    next.add_css_class("iskele-menu-seg");
     let w3 = Rc::clone(worker);
     next.connect_clicked(move |_| w3.dispatch(WidgetId::Media, WidgetAction::MediaNext));
 
@@ -1303,6 +1897,7 @@ fn build_audio_flyout(inner: &gtk4::Box, snap: Option<&WidgetSnapshot>, worker: 
         return;
     };
 
+    let vol_card = dash_card(6);
     let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 150.0, 2.0);
     scale.set_value(f64::from(a.volume_percent));
     scale.set_draw_value(true);
@@ -1313,27 +1908,50 @@ fn build_audio_flyout(inner: &gtk4::Box, snap: Option<&WidgetSnapshot>, worker: 
             WidgetAction::SetVolumePercent(s.value() as f32),
         );
     });
-    inner.append(&scale);
+    vol_card.append(&scale);
 
-    let mute_btn = gtk4::Button::with_label(if a.muted { "Unmute" } else { "Mute" });
+    let mute_btn = iconic_menu_row(
+        if a.muted {
+            "audio-volume-muted-symbolic"
+        } else {
+            "audio-volume-high-symbolic"
+        },
+        if a.muted { "Unmute" } else { "Mute" },
+    );
+    if a.muted {
+        mute_btn.add_css_class("iskele-menu-seg-active");
+    }
     let w_mute = Rc::clone(worker);
     mute_btn.connect_clicked(move |_| w_mute.dispatch(WidgetId::Audio, WidgetAction::ToggleMute));
-    inner.append(&mute_btn);
+    vol_card.append(&mute_btn);
+    inner.append(&vol_card);
 
-    for sink in &a.sinks {
-        let label = if sink.is_default {
-            format!("● {}", sink.description)
-        } else {
-            sink.description.clone()
-        };
-        let btn = gtk4::Button::with_label(&label);
-        btn.add_css_class("flat");
-        let id = sink.id.clone();
-        let w = Rc::clone(worker);
-        btn.connect_clicked(move |_| {
-            w.dispatch(WidgetId::Audio, WidgetAction::SelectAudioSink(id.clone()));
-        });
-        inner.append(&btn);
+    if !a.sinks.is_empty() {
+        let sinks_card = dash_card(3);
+        let hdr = gtk4::Label::builder()
+            .label("OUTPUT DEVICES")
+            .xalign(0.0)
+            .build();
+        hdr.add_css_class("iskele-dash-heading");
+        sinks_card.append(&hdr);
+        for sink in &a.sinks {
+            let icon = if sink.is_default {
+                "object-select-symbolic"
+            } else {
+                "audio-speakers-symbolic"
+            };
+            let btn = iconic_menu_row(icon, &sink.description);
+            if sink.is_default {
+                btn.add_css_class("iskele-menu-seg-active");
+            }
+            let id = sink.id.clone();
+            let w = Rc::clone(worker);
+            btn.connect_clicked(move |_| {
+                w.dispatch(WidgetId::Audio, WidgetAction::SelectAudioSink(id.clone()));
+            });
+            sinks_card.append(&btn);
+        }
+        inner.append(&sinks_card);
     }
 }
 
@@ -1347,42 +1965,53 @@ fn build_quick_settings_flyout<S: std::hash::BuildHasher>(
 ) {
     add_title(inner, "Quick Settings");
     if let Some(WidgetSnapshot::QuickSettings(qs)) = snapshots.get(&WidgetId::QuickSettings) {
+        let toggles_card = dash_card(6);
         let wifi_label = match &qs.wifi_ssid {
-            Some(ssid) if qs.wifi_enabled => format!("Wi-Fi: {ssid}"),
-            _ if qs.wifi_enabled => "Wi-Fi: On".to_owned(),
-            _ => "Wi-Fi: Off".to_owned(),
+            Some(ssid) if qs.wifi_enabled => format!("Wi-Fi · {ssid}"),
+            _ if qs.wifi_enabled => "Wi-Fi · On".to_owned(),
+            _ => "Wi-Fi · Off".to_owned(),
         };
-        let wifi_btn = gtk4::Button::with_label(&wifi_label);
+        let wifi_btn = iconic_menu_row("network-wireless-symbolic", &wifi_label);
+        set_css_active(&wifi_btn, "iskele-menu-seg-active", qs.wifi_enabled);
         let w1 = Rc::clone(worker);
         wifi_btn.connect_clicked(move |_| {
             w1.dispatch(WidgetId::QuickSettings, WidgetAction::ToggleWifi);
         });
-        inner.append(&wifi_btn);
+        toggles_card.append(&wifi_btn);
 
-        let bt_btn = gtk4::Button::with_label(if qs.bluetooth_enabled {
-            "Bluetooth: On"
-        } else {
-            "Bluetooth: Off"
-        });
+        let bt_btn = iconic_menu_row(
+            "bluetooth-symbolic",
+            if qs.bluetooth_enabled {
+                "Bluetooth · On"
+            } else {
+                "Bluetooth · Off"
+            },
+        );
+        set_css_active(&bt_btn, "iskele-menu-seg-active", qs.bluetooth_enabled);
         let w2 = Rc::clone(worker);
         bt_btn.connect_clicked(move |_| {
             w2.dispatch(WidgetId::QuickSettings, WidgetAction::ToggleBluetooth);
         });
-        inner.append(&bt_btn);
+        toggles_card.append(&bt_btn);
 
-        let dnd_btn = gtk4::Button::with_label(if qs.dnd_enabled {
-            "Do Not Disturb: On"
-        } else {
-            "Do Not Disturb: Off"
-        });
+        let dnd_btn = iconic_menu_row(
+            "weather-clear-night-symbolic",
+            if qs.dnd_enabled {
+                "Do Not Disturb · On"
+            } else {
+                "Do Not Disturb · Off"
+            },
+        );
+        set_css_active(&dnd_btn, "iskele-menu-seg-active", qs.dnd_enabled);
         let w3 = Rc::clone(worker);
         dnd_btn.connect_clicked(move |_| {
             w3.dispatch(WidgetId::QuickSettings, WidgetAction::ToggleDnd);
         });
-        inner.append(&dnd_btn);
+        toggles_card.append(&dnd_btn);
 
         if let Some(bright) = qs.brightness_percent {
-            add_muted(inner, &format!("Brightness: {bright:.0}%"));
+            toggles_card.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+            add_muted(&toggles_card, &format!("Brightness · {bright:.0}%"));
             let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 5.0, 100.0, 5.0);
             scale.set_value(f64::from(bright));
             let wb = Rc::clone(worker);
@@ -1392,8 +2021,9 @@ fn build_quick_settings_flyout<S: std::hash::BuildHasher>(
                     WidgetAction::SetBrightnessPercent(s.value() as f32),
                 );
             });
-            inner.append(&scale);
+            toggles_card.append(&scale);
         }
+        inner.append(&toggles_card);
     }
 
     if let Some(WidgetSnapshot::Battery(bat)) = snapshots.get(&WidgetId::Battery)
@@ -1422,7 +2052,7 @@ fn build_quick_settings_flyout<S: std::hash::BuildHasher>(
             .homogeneous(true)
             .build();
         if let Some(on_s) = on_open_settings {
-            let btn = iconic_menu_row("preferences-system-symbolic", "Dock Settings…");
+            let btn = make_seg_icon_button("preferences-system-symbolic", "Settings");
             let p = pop.clone();
             btn.connect_clicked(move |_| {
                 p.popdown();
@@ -1431,7 +2061,7 @@ fn build_quick_settings_flyout<S: std::hash::BuildHasher>(
             foot.append(&btn);
         }
         if let Some(on_w) = on_open_setup {
-            let btn = iconic_menu_row("starred-symbolic", "Setup…");
+            let btn = make_seg_icon_button("starred-symbolic", "Setup");
             let p = pop.clone();
             btn.connect_clicked(move |_| {
                 p.popdown();
@@ -1448,7 +2078,7 @@ const DASH_HISTORY_LEN: usize = 36;
 /// Live state rendered inside the visual System & Telemetry dashboard popover.
 #[derive(Clone, Default)]
 pub struct TelemetryDashState {
-    pub is_dark: bool,
+    pub colors: ThemeCairoColors,
     pub stats: Option<SystemStatsSnapshot>,
     pub net: Option<NetSpeedSnapshot>,
     pub battery: Option<BatterySnapshot>,
@@ -1464,7 +2094,7 @@ impl TelemetryDashState {
         ctx: &WidgetFlyoutContext,
     ) -> Self {
         let mut st = Self {
-            is_dark: ctx.is_dark,
+            colors: ctx.colors,
             stats: None,
             net: None,
             battery: None,
@@ -1663,7 +2293,7 @@ fn populate_telemetry_dashboard(
     let st_c = Rc::clone(state);
     cpu_area.set_draw_func(move |_da, cr, w, h| {
         let st = st_c.borrow();
-        draw_cpu_history_graph(cr, f64::from(w), f64::from(h), &st.cpu_hist, st.is_dark);
+        draw_cpu_history_graph(cr, f64::from(w), f64::from(h), &st.cpu_hist, &st.colors);
     });
     cpu_card.append(&cpu_area);
     inner.append(&cpu_card);
@@ -1705,7 +2335,7 @@ fn populate_telemetry_dashboard(
             f64::from(h),
             &st.rx_hist,
             &st.tx_hist,
-            st.is_dark,
+            &st.colors,
         );
     });
     net_card.append(&net_area);
@@ -1740,7 +2370,7 @@ fn populate_telemetry_dashboard(
             f64::from(w),
             f64::from(h),
             st.storage.as_ref(),
-            st.is_dark,
+            &st.colors,
         );
     });
     disk_card.append(&disk_area);
@@ -1760,7 +2390,7 @@ fn populate_telemetry_dashboard(
 }
 
 fn draw_hero_gauges(cr: &cairo::Context, w: f64, _h: f64, state: &TelemetryDashState) {
-    let is_dark = state.is_dark;
+    let pal = &state.colors;
     let col_w = w / 3.0;
     let cy = 44.0;
     let radius = 32.0;
@@ -1770,10 +2400,10 @@ fn draw_hero_gauges(cr: &cairo::Context, w: f64, _h: f64, state: &TelemetryDashS
         .stats
         .as_ref()
         .map_or(0.0, |s| s.cpu_percent.clamp(0.0, 100.0));
-    let cpu_color = if cpu_pct >= 80.0 {
-        (0.95, 0.25, 0.23)
+    let cpu_color = if cpu_pct >= 85.0 {
+        pal.urgent
     } else {
-        (0.98, 0.56, 0.08)
+        pal.accent
     };
     let cpu_sub = state
         .stats
@@ -1789,7 +2419,7 @@ fn draw_hero_gauges(cr: &cairo::Context, w: f64, _h: f64, state: &TelemetryDashS
         cpu_color,
         &format!("{cpu_pct:.0}%"),
         &cpu_sub,
-        is_dark,
+        pal,
     );
 
     // Gauge 2: RAM
@@ -1812,10 +2442,10 @@ fn draw_hero_gauges(cr: &cairo::Context, w: f64, _h: f64, state: &TelemetryDashS
         cy,
         radius,
         ram_pct / 100.0,
-        (0.04, 0.52, 1.0),
+        pal.secondary,
         &format!("{ram_pct:.0}%"),
         &ram_sub,
-        is_dark,
+        pal,
     );
 
     // Gauge 3: GPU -> Battery -> Root Disk fallback
@@ -1829,18 +2459,20 @@ fn draw_hero_gauges(cr: &cairo::Context, w: f64, _h: f64, state: &TelemetryDashS
                 .map_or_else(|| "GPU".to_owned(), |t| format!("GPU · {t:.0}°C"));
             (
                 f64::from(clamped) / 100.0,
-                (0.62, 0.36, 0.96),
+                if clamped >= 85.0 {
+                    pal.urgent
+                } else {
+                    pal.accent
+                },
                 format!("{clamped:.0}%"),
                 sub,
             )
         } else if let Some(bat) = state.battery.as_ref().filter(|b| b.present) {
             let clamped = bat.percentage.clamp(0.0, 100.0);
             let col = if clamped <= 15.0 {
-                (0.95, 0.25, 0.23)
-            } else if clamped <= 30.0 {
-                (0.96, 0.62, 0.06)
+                pal.urgent
             } else {
-                (0.16, 0.78, 0.36)
+                pal.accent
             };
             let sub = if bat.status == BatteryStatus::Charging {
                 "Battery · Chg".to_owned()
@@ -1861,12 +2493,12 @@ fn draw_hero_gauges(cr: &cairo::Context, w: f64, _h: f64, state: &TelemetryDashS
             };
             (
                 pct / 100.0,
-                (0.02, 0.71, 0.83),
+                if pct >= 90.0 { pal.urgent } else { pal.accent },
                 format!("{pct:.0}%"),
                 format!("Disk {}", m.mount_point),
             )
         } else {
-            (0.0, (0.02, 0.71, 0.83), "—".to_owned(), "Disk".to_owned())
+            (0.0, pal.accent, "—".to_owned(), "Disk".to_owned())
         };
 
     draw_large_ring(
@@ -1878,7 +2510,7 @@ fn draw_hero_gauges(cr: &cairo::Context, w: f64, _h: f64, state: &TelemetryDashS
         third_color,
         &third_val,
         &third_sub,
-        is_dark,
+        pal,
     );
 }
 
@@ -1892,17 +2524,22 @@ fn draw_large_ring(
     rgb: (f64, f64, f64),
     value_text: &str,
     caption: &str,
-    is_dark: bool,
+    pal: &ThemeCairoColors,
 ) {
     let clamped = ratio.clamp(0.0, 1.0);
     let start = -std::f64::consts::FRAC_PI_2;
 
     cr.set_line_width(6.5);
     cr.set_line_cap(cairo::LineCap::Round);
-    if is_dark {
+    if pal.is_dark {
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
     } else {
-        cr.set_source_rgba(0.10, 0.14, 0.22, 0.12);
+        cr.set_source_rgba(
+            pal.text_primary.0,
+            pal.text_primary.1,
+            pal.text_primary.2,
+            0.12,
+        );
     }
     cr.new_path();
     cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
@@ -1924,11 +2561,12 @@ fn draw_large_ring(
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(14.5);
     if let Ok(ext) = cr.text_extents(value_text) {
-        if is_dark {
-            cr.set_source_rgba(0.97, 0.98, 1.0, 0.96);
-        } else {
-            cr.set_source_rgba(0.09, 0.12, 0.18, 0.94);
-        }
+        cr.set_source_rgba(
+            pal.text_primary.0,
+            pal.text_primary.1,
+            pal.text_primary.2,
+            0.96,
+        );
         cr.move_to(
             cx - ext.width() * 0.5 - ext.x_bearing(),
             cy + ext.height() * 0.36,
@@ -1940,11 +2578,12 @@ fn draw_large_ring(
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(10.5);
     if let Ok(ext) = cr.text_extents(caption) {
-        if is_dark {
-            cr.set_source_rgba(0.82, 0.87, 0.94, 0.80);
-        } else {
-            cr.set_source_rgba(0.24, 0.30, 0.40, 0.88);
-        }
+        cr.set_source_rgba(
+            pal.text_secondary.0,
+            pal.text_secondary.1,
+            pal.text_secondary.2,
+            0.88,
+        );
         cr.move_to(cx - ext.width() * 0.5 - ext.x_bearing(), cy + radius + 19.0);
         let _ = cr.show_text(caption);
         cr.new_path();
@@ -1956,15 +2595,20 @@ fn draw_cpu_history_graph(
     w: f64,
     h: f64,
     samples: &VecDeque<f32>,
-    is_dark: bool,
+    pal: &ThemeCairoColors,
 ) {
     let pad_top = 4.0;
     let pad_bot = 6.0;
     let plot_h = (h - pad_top - pad_bot).max(12.0);
-    let grid_rgba = if is_dark {
+    let grid_rgba = if pal.is_dark {
         (1.0, 1.0, 1.0, 0.10)
     } else {
-        (0.10, 0.14, 0.22, 0.10)
+        (
+            pal.text_primary.0,
+            pal.text_primary.1,
+            pal.text_primary.2,
+            0.10,
+        )
     };
 
     // Subtle horizontal gridlines at 25%, 50%, 75%
@@ -1996,7 +2640,12 @@ fn draw_cpu_history_graph(
         vec![(0.0, y), (w, y)]
     };
 
-    let (r, g, b) = (0.98, 0.56, 0.08);
+    let last_val = samples.back().copied().unwrap_or(0.0);
+    let (r, g, b) = if last_val >= 85.0 {
+        pal.urgent
+    } else {
+        pal.accent
+    };
 
     // Area fill under CPU curve
     cr.new_path();
@@ -2007,7 +2656,7 @@ fn draw_cpu_history_graph(
     cr.line_to(w, pad_top + plot_h);
     cr.close_path();
     let grad = cairo::LinearGradient::new(0.0, pad_top, 0.0, pad_top + plot_h);
-    grad.add_color_stop_rgba(0.0, r, g, b, if is_dark { 0.36 } else { 0.28 });
+    grad.add_color_stop_rgba(0.0, r, g, b, if pal.is_dark { 0.36 } else { 0.28 });
     grad.add_color_stop_rgba(1.0, r, g, b, 0.02);
     let _ = cr.set_source(&grad);
     let _ = cr.fill();
@@ -2042,15 +2691,20 @@ fn draw_network_history_graph(
     h: f64,
     rx_hist: &VecDeque<u64>,
     tx_hist: &VecDeque<u64>,
-    is_dark: bool,
+    pal: &ThemeCairoColors,
 ) {
     let pad_top = 4.0;
     let pad_bot = 6.0;
     let plot_h = (h - pad_top - pad_bot).max(12.0);
-    let grid_rgba = if is_dark {
+    let grid_rgba = if pal.is_dark {
         (1.0, 1.0, 1.0, 0.10)
     } else {
-        (0.10, 0.14, 0.22, 0.10)
+        (
+            pal.text_primary.0,
+            pal.text_primary.1,
+            pal.text_primary.2,
+            0.10,
+        )
     };
     cr.set_line_width(1.0);
     cr.set_source_rgba(grid_rgba.0, grid_rgba.1, grid_rgba.2, grid_rgba.3);
@@ -2074,9 +2728,9 @@ fn draw_network_history_graph(
         plot_h,
         rx_hist,
         peak,
-        (0.02, 0.71, 0.83),
+        pal.accent,
         true,
-        is_dark,
+        pal.is_dark,
     );
     draw_rate_series(
         cr,
@@ -2085,9 +2739,9 @@ fn draw_network_history_graph(
         plot_h,
         tx_hist,
         peak,
-        (0.66, 0.33, 0.97),
+        pal.secondary,
         false,
-        is_dark,
+        pal.is_dark,
     );
 }
 
@@ -2156,22 +2810,29 @@ fn draw_storage_bars(
     w: f64,
     _h: f64,
     storage: Option<&StorageSnapshot>,
-    is_dark: bool,
+    pal: &ThemeCairoColors,
 ) {
-    let text_primary = if is_dark {
-        (0.95, 0.97, 1.0, 0.94)
-    } else {
-        (0.10, 0.13, 0.19, 0.94)
-    };
-    let text_muted = if is_dark {
-        (0.75, 0.80, 0.88, 0.78)
-    } else {
-        (0.28, 0.34, 0.44, 0.85)
-    };
-    let track = if is_dark {
+    let text_primary = (
+        pal.text_primary.0,
+        pal.text_primary.1,
+        pal.text_primary.2,
+        0.96,
+    );
+    let text_muted = (
+        pal.text_secondary.0,
+        pal.text_secondary.1,
+        pal.text_secondary.2,
+        0.88,
+    );
+    let track = if pal.is_dark {
         (1.0, 1.0, 1.0, 0.13)
     } else {
-        (0.10, 0.14, 0.22, 0.12)
+        (
+            pal.text_primary.0,
+            pal.text_primary.1,
+            pal.text_primary.2,
+            0.12,
+        )
     };
 
     let Some(st) = storage.filter(|s| !s.mounts.is_empty()) else {
@@ -2194,13 +2855,7 @@ fn draw_storage_bars(
             0.0
         };
         let pct = ratio * 100.0;
-        let bar_rgb = if pct >= 90.0 {
-            (0.95, 0.25, 0.23)
-        } else if pct >= 75.0 {
-            (0.96, 0.62, 0.06)
-        } else {
-            (0.02, 0.71, 0.83)
-        };
+        let bar_rgb = if pct >= 88.0 { pal.urgent } else { pal.accent };
 
         let left_text = if m.label.is_empty() || m.label == m.mount_point {
             m.mount_point.clone()
@@ -2514,20 +3169,30 @@ fn build_screenshot_flyout(
     if let Some(WidgetSnapshot::Screenshot(s)) = snap {
         add_muted(inner, &format!("Backend: {}", s.available_backend));
     }
-    for (label, mode) in [
-        ("Region Select", ScreenshotMode::Region),
-        ("Active Window", ScreenshotMode::ActiveWindow),
-        ("Fullscreen", ScreenshotMode::Fullscreen),
+    let card = dash_card(4);
+    for (icon, label, mode) in [
+        ("edit-cut-symbolic", "Region Select", ScreenshotMode::Region),
+        (
+            "window-new-symbolic",
+            "Active Window",
+            ScreenshotMode::ActiveWindow,
+        ),
+        (
+            "camera-photo-symbolic",
+            "Fullscreen",
+            ScreenshotMode::Fullscreen,
+        ),
     ] {
-        let btn = gtk4::Button::with_label(label);
+        let btn = iconic_menu_row(icon, label);
         let w = Rc::clone(worker);
         let p = pop.clone();
         btn.connect_clicked(move |_| {
             w.dispatch(WidgetId::Screenshot, WidgetAction::CaptureScreenshot(mode));
             p.popdown();
         });
-        inner.append(&btn);
+        card.append(&btn);
     }
+    inner.append(&card);
 }
 
 fn build_tray_flyout(
@@ -2545,13 +3210,19 @@ fn build_tray_flyout(
         add_muted(inner, "No active tray icons");
         return;
     }
+    let card = dash_card(3);
     for item in &t.items {
-        let btn = gtk4::Button::with_label(if item.title.is_empty() {
+        let icon = item
+            .icon_name
+            .as_deref()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("application-x-executable-symbolic");
+        let label = if item.title.is_empty() {
             &item.service
         } else {
             &item.title
-        });
-        btn.add_css_class("flat");
+        };
+        let btn = iconic_menu_row(icon, label);
         let svc = item.service.clone();
         let w = Rc::clone(worker);
         let p = pop.clone();
@@ -2566,6 +3237,35 @@ fn build_tray_flyout(
             );
             p.popdown();
         });
-        inner.append(&btn);
+        card.append(&btn);
+    }
+    inner.append(&card);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_file_size_scales_units() {
+        assert_eq!(format_file_size(512), "512 B");
+        assert_eq!(format_file_size(2048), "2 KiB");
+        assert_eq!(format_file_size(5 * 1_048_576), "5.0 MiB");
+        assert_eq!(format_file_size(2 * 1_073_741_824), "2.0 GiB");
+    }
+
+    #[test]
+    fn shorten_home_path_replaces_prefix() {
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(shorten_home_path(&home), "~");
+            assert_eq!(shorten_home_path(&home.join("Downloads")), "~/Downloads");
+        }
+        assert_eq!(shorten_home_path(Path::new("/tmp/iskele")), "/tmp/iskele");
+    }
+
+    #[test]
+    fn format_short_date_converts_epoch() {
+        assert_eq!(format_short_date(0), "—");
+        assert_eq!(format_short_date(1_735_689_600), "2025-01-01");
     }
 }

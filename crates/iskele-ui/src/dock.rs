@@ -320,7 +320,7 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
     )));
     widgets_bar
         .borrow()
-        .set_dark_mode(state.borrow().theme_runtime.theme().is_dark);
+        .set_theme_colors(state.borrow().theme_runtime.cairo_colors());
 
     // Position widget chips explicitly via margin_start/margin_top so they move in lockstep with the pill.
     let anchor_box = gtk4::Box::builder()
@@ -2094,6 +2094,13 @@ fn handle_right_click(
                 show_folder_stack(da, pointing, pop_pos, &label, &path, view_mode);
                 return;
             }
+            DockItemKind::Pinned(
+                PinnedItem::Launcher | PinnedItem::ShowDesktop | PinnedItem::Expo,
+            ) => {
+                drop(st);
+                show_bg_context_menu(app, dock_win, da, st_rc, wb_rc, ab, x, y);
+                return;
+            }
             _ => {
                 let desktop_id = match &slot.kind {
                     DockItemKind::Pinned(PinnedItem::App { desktop_id }) => {
@@ -2319,7 +2326,7 @@ fn apply_updated_config(
     let next_city = updated.weather_city.trim().to_owned();
     s.config = updated.clone();
     s.theme_runtime.apply(&updated.appearance);
-    let is_dark = s.theme_runtime.theme().is_dark;
+    let theme_colors = s.theme_runtime.cairo_colors();
     s.icon_cache.clear();
     s.wallpaper_cache.invalidate();
     s.leave_grace_started = None;
@@ -2329,7 +2336,7 @@ fn apply_updated_config(
     }
     {
         let mut bar = wb_rc.borrow_mut();
-        bar.set_dark_mode(is_dark);
+        bar.set_theme_colors(theme_colors);
         bar.set_flyout_position(flyout_position(updated.position));
         bar.set_orientation(match updated.position {
             DockPosition::Bottom => gtk4::Orientation::Horizontal,

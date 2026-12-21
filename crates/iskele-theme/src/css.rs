@@ -69,29 +69,33 @@ fn define_palette(sheet: &mut Sheet, colors: &CssColors) {
 
 fn define_fills(sheet: &mut Sheet, is_dark: bool, mode: GlassMode, opacity: f64) {
     let dock_alpha = dock_fill_alpha(mode, opacity);
-    let flyout_alpha = (opacity + 0.20).clamp(0.80, 0.96);
+    let flyout_fill = match mode {
+        GlassMode::Glass => alpha_color("iskele_dock_bg", (opacity * 0.88).clamp(0.74, 0.88)),
+        GlassMode::SemiMatte => alpha_color("iskele_flyout_bg", (opacity + 0.12).clamp(0.82, 0.94)),
+        GlassMode::Matte => alpha_color("iskele_flyout_bg", 1.00),
+    };
     let strip_alpha = (opacity + 0.12).clamp(0.64, 0.92);
     let island_alpha = (opacity + 0.20).clamp(0.84, 0.96);
     let (card_bg, card_border) = match (mode, is_dark) {
         (GlassMode::Glass, true) => (
-            alpha_color("iskele_dock_bg", 0.44),
-            alpha_color("iskele_specular", 0.32),
+            alpha_color("iskele_text_primary", 0.06),
+            alpha_color("iskele_specular", 0.24),
         ),
         (GlassMode::Glass, false) => (
-            alpha_color("iskele_dock_bg", 0.58),
+            alpha_color("iskele_dock_bg", 0.56),
             alpha_color("iskele_text_primary", 0.14),
         ),
         (GlassMode::SemiMatte, true) => (
-            alpha_color("iskele_text_primary", 0.09),
-            alpha_color("iskele_text_primary", 0.14),
+            alpha_color("iskele_text_primary", 0.07),
+            alpha_color("iskele_text_primary", 0.12),
         ),
         (GlassMode::SemiMatte | GlassMode::Matte, false) => (
-            alpha_color("iskele_text_primary", 0.07),
-            alpha_color("iskele_text_primary", 0.14),
+            alpha_color("iskele_text_primary", 0.06),
+            alpha_color("iskele_text_primary", 0.13),
         ),
         (GlassMode::Matte, true) => (
-            alpha_color("iskele_text_primary", 0.08),
-            alpha_color("iskele_text_primary", 0.12),
+            alpha_color("iskele_text_primary", 0.06),
+            alpha_color("iskele_text_primary", 0.10),
         ),
     };
     define(
@@ -101,11 +105,7 @@ fn define_fills(sheet: &mut Sheet, is_dark: bool, mode: GlassMode, opacity: f64)
     );
     define(sheet, "iskele_card_bg", &card_bg);
     define(sheet, "iskele_card_border", &card_border);
-    define(
-        sheet,
-        "iskele_flyout_fill",
-        &alpha_color("iskele_flyout_bg", flyout_alpha),
-    );
+    define(sheet, "iskele_flyout_fill", &flyout_fill);
     define(
         sheet,
         "iskele_strip_fill",
@@ -161,15 +161,7 @@ fn write_rules(
     );
     sheet.rule(
         ".iskele-flyout",
-        &surface_declarations(
-            "@iskele_flyout_fill",
-            "@iskele_flyout_border",
-            border_width,
-            flyout_radius,
-            "0 12px 28px @iskele_dock_shadow",
-            "8px",
-            font,
-        ),
+        &flyout_declarations(mode, border_width, flyout_radius, font),
     );
     sheet.rule(".iskele-top-strip", &strip_declarations(font));
     sheet.rule(".iskele-island", &island_declarations(border_width, font));
@@ -283,25 +275,49 @@ fn indicator_declarations(color_name: &str, size: f64) -> Vec<String> {
     ]
 }
 
-fn surface_declarations(
-    fill: &str,
-    border_color: &str,
+fn flyout_declarations(
+    mode: GlassMode,
     border_width: f64,
     radius: f64,
-    shadow: &str,
-    padding: &str,
     font: Option<&str>,
 ) -> Vec<String> {
     let mut declarations = vec![
-        decl("background-color", fill),
+        decl("background-color", "@iskele_flyout_fill"),
         decl("color", "@iskele_text_primary"),
         decl("border-style", "solid"),
-        decl("border-color", border_color),
         decl("border-width", &format_px(border_width)),
         decl("border-radius", &format_px(radius)),
-        decl("box-shadow", shadow),
-        decl("padding", padding),
+        decl("padding", "8px"),
     ];
+    match mode {
+        GlassMode::Glass => {
+            declarations.push(decl(
+                "background-image",
+                "linear-gradient(to bottom, alpha(@iskele_specular, 0.24), transparent)",
+            ));
+            declarations.push(decl("border-color", &alpha_color("iskele_specular", 0.65)));
+            declarations.push(decl(
+                "box-shadow",
+                "inset 0 1px 0 alpha(@iskele_specular, 0.60), 0 14px 32px @iskele_dock_shadow",
+            ));
+        }
+        GlassMode::SemiMatte => {
+            declarations.push(decl(
+                "background-image",
+                "linear-gradient(to bottom, alpha(@iskele_specular, 0.14), transparent)",
+            ));
+            declarations.push(decl("border-color", "@iskele_dock_border"));
+            declarations.push(decl(
+                "box-shadow",
+                "inset 0 1px 0 alpha(@iskele_specular, 0.30), 0 14px 32px @iskele_dock_shadow",
+            ));
+        }
+        GlassMode::Matte => {
+            declarations.push(decl("background-image", "none"));
+            declarations.push(decl("border-color", "@iskele_dock_border"));
+            declarations.push(decl("box-shadow", "0 14px 32px @iskele_dock_shadow"));
+        }
+    }
     push_font(&mut declarations, font);
     declarations
 }

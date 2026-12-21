@@ -565,6 +565,24 @@ font_family = "Cantarell"
         assert!(matte_dock.contains("background-image: none;"));
         assert!(matte_dock.contains("border-color: @iskele_dock_border;"));
         assert!(matte.contains("alpha(@iskele_dock_bg, 1.00)"));
+
+        let glass_flyout = css_rule(&glass, ".iskele-flyout");
+        assert!(glass_flyout.contains("border-color: alpha(@iskele_specular, 0.65);"));
+        assert!(
+            glass_flyout.contains(
+                "linear-gradient(to bottom, alpha(@iskele_specular, 0.24), transparent);"
+            )
+        );
+        let semi_flyout = css_rule(&semi, ".iskele-flyout");
+        assert!(semi_flyout.contains("border-color: @iskele_dock_border;"));
+        assert!(
+            semi_flyout.contains(
+                "linear-gradient(to bottom, alpha(@iskele_specular, 0.14), transparent);"
+            )
+        );
+        let matte_flyout = css_rule(&matte, ".iskele-flyout");
+        assert!(matte_flyout.contains("background-image: none;"));
+        assert!(matte.contains("alpha(@iskele_flyout_bg, 1.00)"));
     }
 
     #[test]

@@ -134,33 +134,33 @@ window.iskele-window {
 }
 
 .iskele-toggle-blue {
-    background-color: rgba(10, 132, 255, 0.22);
-    border-color: rgba(10, 132, 255, 0.78);
-    color: #0a84ff;
+    background-color: alpha(@iskele_accent, 0.22);
+    border-color: alpha(@iskele_accent, 0.78);
+    color: @iskele_accent;
 }
 
 .iskele-toggle-amber {
-    background-color: rgba(217, 119, 6, 0.20);
-    border-color: rgba(217, 119, 6, 0.76);
-    color: #d97706;
+    background-color: alpha(@iskele_accent, 0.16);
+    border-color: alpha(@iskele_accent, 0.56);
+    color: @iskele_text_primary;
 }
 
 .iskele-toggle-green {
-    background-color: rgba(22, 163, 74, 0.20);
-    border-color: rgba(22, 163, 74, 0.76);
-    color: #16a34a;
+    background-color: alpha(@iskele_indicator_running, 0.20);
+    border-color: alpha(@iskele_indicator_running, 0.68);
+    color: @iskele_indicator_running;
 }
 
 .iskele-toggle-purple {
-    background-color: rgba(147, 51, 234, 0.20);
-    border-color: rgba(147, 51, 234, 0.74);
-    color: #9333ea;
+    background-color: alpha(@iskele_indicator_running, 0.16);
+    border-color: alpha(@iskele_indicator_running, 0.58);
+    color: @iskele_text_primary;
 }
 
 .iskele-toggle-red {
-    background-color: rgba(220, 38, 38, 0.22);
-    border-color: rgba(220, 38, 38, 0.78);
-    color: #dc2626;
+    background-color: alpha(@iskele_urgent, 0.22);
+    border-color: alpha(@iskele_urgent, 0.78);
+    color: @iskele_urgent;
 }
 
 .iskele-menu-seg {
@@ -293,15 +293,246 @@ popover.iskele-popover > contents {
     color: @iskele_accent;
 }
 
+.iskele-flyout button {
+    background-image: none;
+    background-color: @iskele_card_bg;
+    border: 1px solid @iskele_card_border;
+    border-radius: 9px;
+    color: @iskele_text_primary;
+    box-shadow: none;
+    padding: 5px 10px;
+}
+
+.iskele-flyout button:hover {
+    background-color: alpha(@iskele_accent, 0.16);
+    border-color: alpha(@iskele_accent, 0.50);
+}
+
+.iskele-flyout button:active {
+    background-color: alpha(@iskele_accent, 0.26);
+}
+
+.iskele-flyout button.flat,
+.iskele-flyout button.iskele-menu-row {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 6px 10px;
+    color: @iskele_text_primary;
+}
+
+.iskele-flyout button.flat:hover,
+.iskele-flyout button.iskele-menu-row:hover {
+    background-color: alpha(@iskele_text_primary, 0.09);
+    border-color: alpha(@iskele_text_primary, 0.08);
+}
+
+.iskele-flyout button.suggested-action {
+    background-color: @iskele_accent;
+    border-color: @iskele_accent;
+    color: #ffffff;
+    font-weight: 700;
+}
+
+.iskele-flyout button.suggested-action:hover {
+    background-color: alpha(@iskele_accent, 0.86);
+    border-color: @iskele_accent;
+}
+
+.iskele-flyout button.destructive-action {
+    background-color: alpha(@iskele_urgent, 0.14);
+    border-color: alpha(@iskele_urgent, 0.36);
+    color: @iskele_urgent;
+    font-weight: 600;
+}
+
+.iskele-flyout button.destructive-action:hover {
+    background-color: alpha(@iskele_urgent, 0.24);
+    border-color: alpha(@iskele_urgent, 0.55);
+}
+
+.iskele-flyout button.iskele-menu-seg {
+    background-color: alpha(@iskele_text_primary, 0.07);
+    border: 1px solid alpha(@iskele_text_primary, 0.12);
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.iskele-flyout button.iskele-menu-seg-active {
+    background-color: alpha(@iskele_accent, 0.26);
+    border-color: @iskele_accent;
+    color: @iskele_text_primary;
+}
+
+.iskele-flyout separator {
+    background-color: alpha(@iskele_text_primary, 0.10);
+    min-height: 1px;
+    margin: 3px 0;
+}
+
 .iskele-flyout entry {
+    background-image: none;
     background-color: @iskele_card_bg;
     color: @iskele_text_primary;
     border: 1px solid @iskele_card_border;
+    border-radius: 9px;
+    min-height: 30px;
+    padding: 2px 9px;
+    box-shadow: none;
+}
+
+.iskele-flyout entry:focus-within {
+    border-color: @iskele_accent;
+}
+
+.iskele-flyout scale trough {
+    background-color: alpha(@iskele_text_primary, 0.16);
+    border-radius: 999px;
+    min-height: 5px;
+    border: none;
+}
+
+.iskele-flyout scale highlight {
+    background-color: @iskele_accent;
+    border-radius: 999px;
+    border: none;
+}
+
+.iskele-flyout scale slider {
+    background-image: none;
+    background-color: @iskele_text_primary;
+    border: 2px solid @iskele_accent;
+    border-radius: 999px;
+    min-width: 14px;
+    min-height: 14px;
+    box-shadow: none;
+}
+
+.iskele-flyout calendar {
+    background-color: transparent;
+    color: @iskele_text_primary;
+    border: none;
+}
+
+.iskele-flyout calendar > header {
+    color: @iskele_text_primary;
+    border-bottom: 1px solid alpha(@iskele_text_primary, 0.10);
+    padding-bottom: 4px;
+}
+
+.iskele-flyout calendar > grid > label.day-name {
+    color: @iskele_text_secondary;
+    font-weight: 700;
+}
+
+.iskele-flyout calendar > grid > label.other-month {
+    color: alpha(@iskele_text_secondary, 0.42);
+}
+
+.iskele-flyout calendar > grid > label:selected {
+    background-color: alpha(@iskele_accent, 0.28);
+    color: @iskele_text_primary;
     border-radius: 8px;
-    min-height: 28px;
-    padding: 2px 8px;
+    font-weight: 700;
+}
+
+.iskele-flyout calendar > grid > label.today {
+    border: 1px solid @iskele_accent;
+    border-radius: 8px;
+}
+
+.iskele-flyout scrollbar slider {
+    background-color: alpha(@iskele_text_primary, 0.22);
+    border-radius: 999px;
+    min-width: 5px;
+    min-height: 5px;
+}
+
+.iskele-flyout button.iskele-fm-row {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 6px 8px;
+}
+
+.iskele-flyout button.iskele-fm-row:hover {
+    background-color: alpha(@iskele_accent, 0.14);
+    border-color: alpha(@iskele_accent, 0.34);
+}
+
+.iskele-flyout button.iskele-fm-tile {
+    background-color: @iskele_card_bg;
+    border: 1px solid @iskele_card_border;
+    border-radius: 11px;
+    padding: 8px 6px;
+}
+
+.iskele-flyout button.iskele-fm-tile:hover {
+    background-color: alpha(@iskele_accent, 0.14);
+    border-color: alpha(@iskele_accent, 0.50);
 }
 ";
+
+/// Resolved RGB palette derived from the active [`ThemeDefinition`] for Cairo rendering.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ThemeCairoColors {
+    pub is_dark: bool,
+    pub accent: (f64, f64, f64),
+    pub secondary: (f64, f64, f64),
+    pub urgent: (f64, f64, f64),
+    pub text_primary: (f64, f64, f64),
+    pub text_secondary: (f64, f64, f64),
+}
+
+impl Default for ThemeCairoColors {
+    fn default() -> Self {
+        Self {
+            is_dark: true,
+            accent: (0.30, 0.64, 1.0),
+            secondary: (0.54, 0.71, 0.97),
+            urgent: (1.0, 0.42, 0.42),
+            text_primary: (0.95, 0.96, 0.98),
+            text_secondary: (0.60, 0.65, 0.71),
+        }
+    }
+}
+
+impl ThemeCairoColors {
+    /// Parses the active theme palette into normalized `(r, g, b)` tuples for Cairo.
+    pub fn from_theme(theme: &ThemeDefinition) -> Self {
+        let p = &theme.palette;
+        let (fallback_tp, fallback_ts) = if theme.is_dark {
+            ((0.95, 0.96, 0.98), (0.65, 0.70, 0.78))
+        } else {
+            ((0.11, 0.14, 0.19), (0.36, 0.42, 0.48))
+        };
+        Self {
+            is_dark: theme.is_dark,
+            accent: parse_hex_rgb(&p.accent).unwrap_or((0.30, 0.64, 1.0)),
+            secondary: parse_hex_rgb(&p.indicator_running).unwrap_or((0.54, 0.71, 0.97)),
+            urgent: parse_hex_rgb(&p.urgent).unwrap_or((1.0, 0.42, 0.42)),
+            text_primary: parse_hex_rgb(&p.text_primary).unwrap_or(fallback_tp),
+            text_secondary: parse_hex_rgb(&p.text_secondary).unwrap_or(fallback_ts),
+        }
+    }
+}
+
+fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
+    let h = hex.trim().strip_prefix('#')?;
+    if h.len() < 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+    Some((
+        f64::from(r) / 255.0,
+        f64::from(g) / 255.0,
+        f64::from(b) / 255.0,
+    ))
+}
 
 /// Holds the active [`gtk4::CssProvider`] and resolved [`ThemeDefinition`].
 pub struct ThemeRuntime {
@@ -339,6 +570,11 @@ impl ThemeRuntime {
 
     pub fn theme(&self) -> &ThemeDefinition {
         &self.theme
+    }
+
+    /// Returns the active theme palette normalized for Cairo gauges, sparklines, and graphs.
+    pub fn cairo_colors(&self) -> ThemeCairoColors {
+        ThemeCairoColors::from_theme(&self.theme)
     }
 }
 

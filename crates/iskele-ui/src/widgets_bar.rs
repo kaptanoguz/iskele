@@ -1,6 +1,7 @@
 //! CoolDock-style modular widget cards rendered inside the dock and compact chips for the top strip.
 
 use crate::flyouts::{WidgetFlyoutContext, show_widget_flyout_with_context};
+use crate::theme_runtime::ThemeCairoColors;
 use crate::widget_worker::WidgetWorker;
 use gtk4::cairo;
 use gtk4::gdk;
@@ -159,7 +160,7 @@ type OptionalCitySlot = Rc<RefCell<Option<Rc<dyn Fn(String)>>>>;
 
 #[derive(Clone)]
 struct FlyoutEnv {
-    is_dark: Rc<Cell<bool>>,
+    colors: Rc<Cell<ThemeCairoColors>>,
     history: Rc<RefCell<TelemetryHistory>>,
     on_open_settings: OptionalActionSlot,
     on_open_setup: OptionalActionSlot,
@@ -169,8 +170,10 @@ struct FlyoutEnv {
 impl FlyoutEnv {
     fn snapshot_context(&self) -> WidgetFlyoutContext {
         let hist = self.history.borrow();
+        let colors = self.colors.get();
         WidgetFlyoutContext {
-            is_dark: self.is_dark.get(),
+            is_dark: colors.is_dark,
+            colors,
             cpu_history: hist.cpu.iter().copied().collect(),
             rx_history: hist.rx.iter().copied().collect(),
             tx_history: hist.tx.iter().copied().collect(),
@@ -187,7 +190,7 @@ pub struct WidgetsBar {
     orientation: gtk4::Orientation,
     flyout_position: gtk4::PositionType,
     strip_mode: bool,
-    is_dark: Rc<Cell<bool>>,
+    colors: Rc<Cell<ThemeCairoColors>>,
     on_open_settings: OptionalActionSlot,
     on_open_setup: OptionalActionSlot,
     on_set_weather_city: OptionalCitySlot,
@@ -218,7 +221,7 @@ impl WidgetsBar {
             orientation,
             flyout_position,
             strip_mode: false,
-            is_dark: Rc::new(Cell::new(true)),
+            colors: Rc::new(Cell::new(ThemeCairoColors::default())),
             on_open_settings: Rc::new(RefCell::new(None)),
             on_open_setup: Rc::new(RefCell::new(None)),
             on_set_weather_city: Rc::new(RefCell::new(None)),
@@ -250,7 +253,7 @@ impl WidgetsBar {
             orientation: gtk4::Orientation::Horizontal,
             flyout_position,
             strip_mode: true,
-            is_dark: Rc::new(Cell::new(true)),
+            colors: Rc::new(Cell::new(ThemeCairoColors::default())),
             on_open_settings: Rc::new(RefCell::new(None)),
             on_open_setup: Rc::new(RefCell::new(None)),
             on_set_weather_city: Rc::new(RefCell::new(None)),
@@ -282,7 +285,7 @@ impl WidgetsBar {
 
     fn flyout_env(&self) -> FlyoutEnv {
         FlyoutEnv {
-            is_dark: Rc::clone(&self.is_dark),
+            colors: Rc::clone(&self.colors),
             history: Rc::clone(&self.history),
             on_open_settings: Rc::clone(&self.on_open_settings),
             on_open_setup: Rc::clone(&self.on_open_setup),
@@ -292,8 +295,15 @@ impl WidgetsBar {
 
     /// Updates theme polarity for Cairo-rendered gauges, sparklines, and dot-matrix grids.
     pub fn set_dark_mode(&self, is_dark: bool) {
-        if self.is_dark.get() != is_dark {
-            self.is_dark.set(is_dark);
+        let mut next = self.colors.get();
+        next.is_dark = is_dark;
+        self.set_theme_colors(next);
+    }
+
+    /// Updates full active theme palette for Cairo-rendered gauges, sparklines, and flyouts.
+    pub fn set_theme_colors(&self, colors: ThemeCairoColors) {
+        if self.colors.get() != colors {
+            self.colors.set(colors);
             for card in &self.cards {
                 match card {
                     CardHandle::SystemStats { area, .. }
@@ -746,23 +756,23 @@ impl WidgetsBar {
         worker: &Rc<WidgetWorker>,
     ) -> (gtk4::Widget, CardHandle) {
         let pos = self.flyout_position;
-        let is_dark = Rc::clone(&self.is_dark);
+        let colors = Rc::clone(&self.colors);
         let env = self.flyout_env();
         match placement.id {
             WidgetId::Clock => build_clock_card(placement.compact, pos, worker, env),
             WidgetId::Weather => build_weather_card(placement.compact, pos, worker, env),
             WidgetId::SystemStats => {
-                build_system_stats_card(placement.compact, pos, worker, is_dark, env)
+                build_system_stats_card(placement.compact, pos, worker, colors, env)
             }
-            WidgetId::NetSpeed => build_net_speed_card(pos, worker, is_dark, env),
-            WidgetId::Battery => build_battery_card(pos, worker, is_dark, env),
-            WidgetId::Storage => build_storage_card(pos, worker, is_dark, env),
-            WidgetId::DayProgress => build_day_progress_card(pos, worker, is_dark, env),
+            WidgetId::NetSpeed => build_net_speed_card(pos, worker, colors, env),
+            WidgetId::Battery => build_battery_card(pos, worker, colors, env),
+            WidgetId::Storage => build_storage_card(pos, worker, colors, env),
+            WidgetId::DayProgress => build_day_progress_card(pos, worker, colors, env),
             WidgetId::Media => {
                 if placement.compact {
                     build_media_compact_card(pos, worker, env)
                 } else {
-                    build_media_full_card(pos, worker, is_dark, env)
+                    build_media_full_card(pos, worker, colors, env)
                 }
             }
             WidgetId::QuickSettings => build_quick_settings_card(pos, worker, env),
@@ -976,7 +986,7 @@ fn build_system_stats_card(
     compact: bool,
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
-    is_dark: Rc<Cell<bool>>,
+    colors: Rc<Cell<ThemeCairoColors>>,
     env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
@@ -991,15 +1001,15 @@ fn build_system_stats_card(
     let st_draw = Rc::clone(&state);
     area.set_draw_func(move |_da, cr, w, h| {
         let st = st_draw.borrow();
-        let dark = is_dark.get();
+        let pal = colors.get();
         let wf = f64::from(w);
         let hf = f64::from(h);
+        let cpu_col = if st.cpu_pct >= 85.0 {
+            pal.urgent
+        } else {
+            pal.accent
+        };
         if compact {
-            let cpu_col = if st.cpu_pct >= 85.0 {
-                (1.0, 0.27, 0.23)
-            } else {
-                (1.0, 0.58, 0.0)
-            };
             draw_ring_gauge(
                 cr,
                 14.5,
@@ -1009,7 +1019,7 @@ fn build_system_stats_card(
                 cpu_col,
                 &format!("{:.0}", st.cpu_pct),
                 "CPU",
-                dark,
+                &pal,
             );
             draw_ring_gauge(
                 cr,
@@ -1017,10 +1027,10 @@ fn build_system_stats_card(
                 hf * 0.5,
                 12.0,
                 st.ram_pct / 100.0,
-                (0.04, 0.52, 1.0),
+                pal.secondary,
                 &format!("{:.0}", st.ram_pct),
                 "RAM",
-                dark,
+                &pal,
             );
         } else {
             let spark_w = (wf - 34.0).max(36.0);
@@ -1031,10 +1041,10 @@ fn build_system_stats_card(
                 spark_w,
                 hf,
                 &st.history,
-                (0.04, 0.52, 1.0),
+                cpu_col,
                 "CPU",
                 &format!("{:.0}%", st.cpu_pct),
-                dark,
+                &pal,
             );
             draw_ring_gauge(
                 cr,
@@ -1042,10 +1052,10 @@ fn build_system_stats_card(
                 hf * 0.5,
                 12.0,
                 st.ram_pct / 100.0,
-                (0.04, 0.52, 1.0),
+                pal.secondary,
                 &format!("{:.0}", st.ram_pct),
                 "RAM",
-                dark,
+                &pal,
             );
         }
     });
@@ -1058,7 +1068,7 @@ fn build_system_stats_card(
 fn build_net_speed_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
-    is_dark: Rc<Cell<bool>>,
+    colors: Rc<Cell<ThemeCairoColors>>,
     env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
@@ -1074,8 +1084,17 @@ fn build_net_speed_card(
         let st = st_draw.borrow();
         let wf = f64::from(w);
         let hf = f64::from(h);
-        let _ = is_dark.get();
-        draw_net_sparkline(cr, wf, hf, &st.rx_hist, &st.tx_hist, st.rx_bps, st.tx_bps);
+        let pal = colors.get();
+        draw_net_sparkline(
+            cr,
+            wf,
+            hf,
+            &st.rx_hist,
+            &st.tx_hist,
+            st.rx_bps,
+            st.tx_bps,
+            &pal,
+        );
     });
 
     btn.set_child(Some(&area));
@@ -1086,7 +1105,7 @@ fn build_net_speed_card(
 fn build_battery_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
-    is_dark: Rc<Cell<bool>>,
+    colors: Rc<Cell<ThemeCairoColors>>,
     env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
@@ -1104,7 +1123,12 @@ fn build_battery_card(
     let st_draw = Rc::clone(&state);
     area.set_draw_func(move |_da, cr, w, h| {
         let st = st_draw.borrow();
-        let color = ring_color_for_battery(st.pct);
+        let pal = colors.get();
+        let color = if st.present && st.pct <= 15.0 {
+            pal.urgent
+        } else {
+            pal.accent
+        };
         let center_text = if st.present {
             format!("{:.0}", st.pct)
         } else {
@@ -1120,7 +1144,7 @@ fn build_battery_card(
             color,
             &center_text,
             sub,
-            is_dark.get(),
+            &pal,
         );
     });
 
@@ -1132,7 +1156,7 @@ fn build_battery_card(
 fn build_storage_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
-    is_dark: Rc<Cell<bool>>,
+    colors: Rc<Cell<ThemeCairoColors>>,
     env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
@@ -1146,16 +1170,18 @@ fn build_storage_card(
     let st_draw = Rc::clone(&state);
     area.set_draw_func(move |_da, cr, w, h| {
         let pct = *st_draw.borrow();
+        let pal = colors.get();
+        let col = if pct >= 90.0 { pal.urgent } else { pal.accent };
         draw_ring_gauge(
             cr,
             f64::from(w) * 0.5,
             f64::from(h) * 0.5,
             13.5,
             pct / 100.0,
-            (0.04, 0.52, 1.0),
+            col,
             &format!("{pct:.0}"),
             "DSK",
-            is_dark.get(),
+            &pal,
         );
     });
 
@@ -1167,7 +1193,7 @@ fn build_storage_card(
 fn build_day_progress_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
-    is_dark: Rc<Cell<bool>>,
+    colors: Rc<Cell<ThemeCairoColors>>,
     env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
@@ -1181,7 +1207,8 @@ fn build_day_progress_card(
     let st_draw = Rc::clone(&state);
     area.set_draw_func(move |_da, cr, w, h| {
         let ratio = *st_draw.borrow();
-        draw_dot_matrix(cr, f64::from(w), f64::from(h), ratio, is_dark.get());
+        let pal = colors.get();
+        draw_dot_matrix(cr, f64::from(w), f64::from(h), ratio, &pal);
     });
 
     btn.set_child(Some(&area));
@@ -1192,7 +1219,7 @@ fn build_day_progress_card(
 fn build_media_full_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
-    is_dark: Rc<Cell<bool>>,
+    colors: Rc<Cell<ThemeCairoColors>>,
     env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let card = make_card_box(5);
@@ -1265,15 +1292,21 @@ fn build_media_full_card(
         let ratio = f64::from(*pr_draw.borrow()).clamp(0.0, 1.0);
         let wf = f64::from(w);
         let hf = f64::from(h);
-        if is_dark.get() {
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
+        let pal = colors.get();
+        if pal.is_dark {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.16);
         } else {
-            cr.set_source_rgba(0.10, 0.14, 0.22, 0.18);
+            cr.set_source_rgba(
+                pal.text_primary.0,
+                pal.text_primary.1,
+                pal.text_primary.2,
+                0.16,
+            );
         }
         cr.rectangle(0.0, 0.0, wf, hf);
         let _ = cr.fill();
         if ratio > 0.0 {
-            cr.set_source_rgba(0.08, 0.52, 1.0, 0.95);
+            cr.set_source_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.96);
             cr.rectangle(0.0, 0.0, wf * ratio, hf);
             let _ = cr.fill();
         }
@@ -1654,6 +1687,7 @@ fn build_tray_card(
     (btn.upcast(), CardHandle::Tray { text_lbl })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_ring_gauge(
     cr: &cairo::Context,
     cx: f64,
@@ -1663,17 +1697,22 @@ fn draw_ring_gauge(
     rgb: (f64, f64, f64),
     value_text: &str,
     sub_label: &str,
-    is_dark: bool,
+    pal: &ThemeCairoColors,
 ) {
     let clamped = f64::from(ratio.clamp(0.0, 1.0));
     let start = -std::f64::consts::FRAC_PI_2;
 
     cr.set_line_width(2.6);
     cr.set_line_cap(cairo::LineCap::Round);
-    if is_dark {
+    if pal.is_dark {
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.16);
     } else {
-        cr.set_source_rgba(0.10, 0.14, 0.22, 0.16);
+        cr.set_source_rgba(
+            pal.text_primary.0,
+            pal.text_primary.1,
+            pal.text_primary.2,
+            0.16,
+        );
     }
     cr.new_path();
     cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
@@ -1695,28 +1734,32 @@ fn draw_ring_gauge(
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(8.8);
     if let Ok(ext) = cr.text_extents(value_text) {
-        if is_dark {
-            cr.set_source_rgba(0.97, 0.98, 1.0, 0.96);
-        } else {
-            cr.set_source_rgba(0.10, 0.13, 0.19, 0.94);
-        }
+        cr.set_source_rgba(
+            pal.text_primary.0,
+            pal.text_primary.1,
+            pal.text_primary.2,
+            0.96,
+        );
         cr.move_to(cx - ext.width() * 0.5 - ext.x_bearing(), cy + 1.5);
         let _ = cr.show_text(value_text);
+        cr.new_path();
     }
 
     cr.set_font_size(5.0);
     if let Ok(ext) = cr.text_extents(sub_label) {
-        if is_dark {
-            cr.set_source_rgba(0.85, 0.90, 0.96, 0.72);
-        } else {
-            cr.set_source_rgba(0.25, 0.31, 0.40, 0.82);
-        }
+        cr.set_source_rgba(
+            pal.text_secondary.0,
+            pal.text_secondary.1,
+            pal.text_secondary.2,
+            0.85,
+        );
         cr.move_to(cx - ext.width() * 0.5 - ext.x_bearing(), cy + 7.5);
         let _ = cr.show_text(sub_label);
+        cr.new_path();
     }
-    cr.new_path();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_sparkline_area(
     cr: &cairo::Context,
     x: f64,
@@ -1727,26 +1770,30 @@ fn draw_sparkline_area(
     rgb: (f64, f64, f64),
     label: &str,
     value_text: &str,
-    is_dark: bool,
+    pal: &ThemeCairoColors,
 ) {
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(8.5);
-    if is_dark {
-        cr.set_source_rgba(0.85, 0.90, 0.96, 0.72);
-    } else {
-        cr.set_source_rgba(0.25, 0.31, 0.40, 0.82);
-    }
+    cr.set_source_rgba(
+        pal.text_secondary.0,
+        pal.text_secondary.1,
+        pal.text_secondary.2,
+        0.85,
+    );
     cr.move_to(x + 1.0, y + 9.0);
     let _ = cr.show_text(label);
+    cr.new_path();
 
     if let Ok(ext) = cr.text_extents(value_text) {
-        if is_dark {
-            cr.set_source_rgba(0.98, 0.99, 1.0, 0.96);
-        } else {
-            cr.set_source_rgba(0.10, 0.13, 0.19, 0.94);
-        }
+        cr.set_source_rgba(
+            pal.text_primary.0,
+            pal.text_primary.1,
+            pal.text_primary.2,
+            0.96,
+        );
         cr.move_to(x + w - ext.width() - ext.x_bearing() - 1.0, y + 9.0);
         let _ = cr.show_text(value_text);
+        cr.new_path();
     }
 
     let plot_top = y + 13.0;
@@ -1798,6 +1845,7 @@ fn draw_sparkline_area(
     let _ = cr.stroke();
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_net_sparkline(
     cr: &cairo::Context,
     w: f64,
@@ -1806,20 +1854,23 @@ fn draw_net_sparkline(
     tx_hist: &[u64],
     rx_bps: u64,
     tx_bps: u64,
+    pal: &ThemeCairoColors,
 ) {
     let rx_str = format!("↓{}", format_rate_compact(rx_bps));
     let tx_str = format!("↑{}", format_rate_compact(tx_bps));
 
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(8.2);
-    cr.set_source_rgba(0.22, 0.74, 0.97, 0.96);
+    cr.set_source_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.96);
     cr.move_to(0.0, 9.0);
     let _ = cr.show_text(&rx_str);
+    cr.new_path();
 
     if let Ok(ext) = cr.text_extents(&tx_str) {
-        cr.set_source_rgba(0.65, 0.55, 0.98, 0.96);
+        cr.set_source_rgba(pal.secondary.0, pal.secondary.1, pal.secondary.2, 0.96);
         cr.move_to(w - ext.width() - ext.x_bearing(), 9.0);
         let _ = cr.show_text(&tx_str);
+        cr.new_path();
     }
 
     let max_val = rx_hist
@@ -1832,7 +1883,7 @@ fn draw_net_sparkline(
     let plot_top = 13.0;
     let plot_h = (h - 14.0).max(8.0);
 
-    for (samples, rgb) in [(rx_hist, (0.22, 0.74, 0.97)), (tx_hist, (0.65, 0.55, 0.98))] {
+    for (samples, rgb) in [(rx_hist, pal.accent), (tx_hist, pal.secondary)] {
         if samples.len() < 2 {
             continue;
         }
@@ -1854,7 +1905,7 @@ fn draw_net_sparkline(
     }
 }
 
-fn draw_dot_matrix(cr: &cairo::Context, w: f64, h: f64, ratio: f32, is_dark: bool) {
+fn draw_dot_matrix(cr: &cairo::Context, w: f64, h: f64, ratio: f32, pal: &ThemeCairoColors) {
     let cols = 10_usize;
     let rows = 3_usize;
     let total = cols * rows;
@@ -1873,15 +1924,16 @@ fn draw_dot_matrix(cr: &cairo::Context, w: f64, h: f64, ratio: f32, is_dark: boo
             let cx = start_x + c as f64 * step_x;
             let cy = start_y + r as f64 * step_y;
             if idx < filled {
-                if is_dark {
-                    cr.set_source_rgba(0.95, 0.97, 1.0, 0.95);
-                } else {
-                    cr.set_source_rgba(0.11, 0.15, 0.24, 0.90);
-                }
-            } else if is_dark {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+                cr.set_source_rgba(pal.accent.0, pal.accent.1, pal.accent.2, 0.96);
+            } else if pal.is_dark {
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.20);
             } else {
-                cr.set_source_rgba(0.11, 0.15, 0.24, 0.20);
+                cr.set_source_rgba(
+                    pal.text_primary.0,
+                    pal.text_primary.1,
+                    pal.text_primary.2,
+                    0.18,
+                );
             }
             cr.new_path();
             cr.arc(cx, cy, dot_r, 0.0, std::f64::consts::TAU);
@@ -1892,23 +1944,26 @@ fn draw_dot_matrix(cr: &cairo::Context, w: f64, h: f64, ratio: f32, is_dark: boo
     let pct_str = format!("{:.0}%", ratio.clamp(0.0, 1.0) * 100.0);
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(7.5);
-    if is_dark {
-        cr.set_source_rgba(0.85, 0.90, 0.96, 0.72);
-    } else {
-        cr.set_source_rgba(0.25, 0.31, 0.40, 0.82);
-    }
+    cr.set_source_rgba(
+        pal.text_secondary.0,
+        pal.text_secondary.1,
+        pal.text_secondary.2,
+        0.85,
+    );
     cr.move_to(1.0, h - 1.5);
     let _ = cr.show_text("Day");
+    cr.new_path();
     if let Ok(ext) = cr.text_extents(&pct_str) {
-        if is_dark {
-            cr.set_source_rgba(0.98, 0.99, 1.0, 0.96);
-        } else {
-            cr.set_source_rgba(0.10, 0.13, 0.19, 0.94);
-        }
+        cr.set_source_rgba(
+            pal.text_primary.0,
+            pal.text_primary.1,
+            pal.text_primary.2,
+            0.96,
+        );
         cr.move_to(w - ext.width() - ext.x_bearing() - 1.0, h - 1.5);
         let _ = cr.show_text(&pct_str);
+        cr.new_path();
     }
-    cr.new_path();
 }
 
 /// Formats bytes/sec into compact CoolDock-style strings like `1.2M` or `84K`.
