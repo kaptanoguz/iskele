@@ -23,14 +23,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-static OPEN_POPOVERS: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static OPEN_POPOVERS: Cell<usize> = const { Cell::new(0) };
+}
 
 /// Returns `true` while any İskele flyout or context-menu popover is currently open.
 pub fn has_open_popover() -> bool {
-    OPEN_POPOVERS.load(Ordering::Relaxed) > 0
+    OPEN_POPOVERS.with(|c| c.get() > 0)
 }
 
 fn styled_popover(
@@ -84,15 +85,13 @@ fn styled_popover(
     let counted_map = Rc::clone(&counted);
     pop.connect_map(move |_| {
         if !counted_map.replace(true) {
-            OPEN_POPOVERS.fetch_add(1, Ordering::Relaxed);
+            OPEN_POPOVERS.with(|c| c.set(c.get().saturating_add(1)));
         }
     });
     let counted_unmap = Rc::clone(&counted);
     pop.connect_unmap(move |_| {
         if counted_unmap.replace(false) {
-            let _ = OPEN_POPOVERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                Some(n.saturating_sub(1))
-            });
+            OPEN_POPOVERS.with(|c| c.set(c.get().saturating_sub(1)));
         }
     });
 
@@ -101,9 +100,7 @@ fn styled_popover(
     let counted_closed = Rc::clone(&counted);
     pop.connect_closed(move |_| {
         if counted_closed.replace(false) {
-            let _ = OPEN_POPOVERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                Some(n.saturating_sub(1))
-            });
+            OPEN_POPOVERS.with(|c| c.set(c.get().saturating_sub(1)));
         }
         let pw = pop_weak.clone();
         glib::idle_add_local_once(move || {
