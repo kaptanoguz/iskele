@@ -9,8 +9,8 @@ use iskele_core::{DesktopApp, WindowInfo};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum MatchRank {
     DesktopId,
-    StartupWmClass,
     StartupWmInstance,
+    StartupWmClass,
     WmClass,
     WmInstance,
     Cmdline,
@@ -20,34 +20,50 @@ enum MatchRank {
 ///
 /// Priority, best first:
 /// 1. `WindowInfo::desktop_id` against the desktop-file id
-/// 2. `StartupWMClass` against `wm_class`
-/// 3. `StartupWMClass` against `wm_instance`
+/// 2. `StartupWMClass` against `wm_instance` (keeps PWAs distinct from their browser)
+/// 3. `StartupWMClass` against `wm_class`
 /// 4. `wm_class` against the desktop id stem, its final rDNS component, or the `Exec` basename
 /// 5. the same comparison for `wm_instance`
 /// 6. `/proc/<pid>/cmdline` argv0 basename against those same tokens
 ///
-/// Comparison of class and instance names is ASCII case-insensitive. Equal ranks keep the
-/// earlier application, which is the higher-priority scan hit.
+/// On equal rank, visible entries (`!no_display`) beat hidden aliases (`no_display`), and
+/// earlier scan hits break remaining ties. Comparison of class and instance names is ASCII
+/// case-insensitive.
 #[must_use]
 pub fn match_desktop_app<'a>(
     apps: &'a [DesktopApp],
     window: &WindowInfo,
     cmdline: Option<&str>,
 ) -> Option<&'a DesktopApp> {
-    let mut best: Option<(MatchRank, usize)> = None;
+    match_desktop_app_with_pinned(apps, window, cmdline, |_| false)
+}
+
+/// Like [`match_desktop_app`], but prefers entries accepted by `is_pinned` over unpinned
+/// duplicates at the same match rank.
+#[must_use]
+pub fn match_desktop_app_with_pinned<'a, F>(
+    apps: &'a [DesktopApp],
+    window: &WindowInfo,
+    cmdline: Option<&str>,
+    is_pinned: F,
+) -> Option<&'a DesktopApp>
+where
+    F: Fn(&str) -> bool,
+{
+    let mut best: Option<((MatchRank, bool, bool, usize), usize)> = None;
     for (index, app) in apps.iter().enumerate() {
         let Some(rank) = rank_for(app, window, cmdline) else {
             continue;
         };
-        let candidate = (rank, index);
-        if best.is_none_or(|current| candidate < current) {
-            best = Some(candidate);
+        let key = (rank, !is_pinned(&app.desktop_id), app.no_display, index);
+        if best.is_none_or(|(current, _)| key < current) {
+            best = Some((key, index));
         }
     }
     best.map(|(_, index)| &apps[index])
 }
 
-pub(crate) fn desktop_ids_match(left: &str, right: &str) -> bool {
+pub fn desktop_ids_match(left: &str, right: &str) -> bool {
     if left.is_empty() || right.is_empty() {
         return false;
     }
@@ -66,11 +82,11 @@ fn rank_for(app: &DesktopApp, window: &WindowInfo, cmdline: Option<&str>) -> Opt
         }
     }
     if let Some(startup) = app.startup_wm_class.as_deref() {
-        if eq_nonempty(startup, &window.wm_class) {
-            return Some(MatchRank::StartupWmClass);
-        }
         if eq_nonempty(startup, &window.wm_instance) {
             return Some(MatchRank::StartupWmInstance);
+        }
+        if eq_nonempty(startup, &window.wm_class) {
+            return Some(MatchRank::StartupWmClass);
         }
     }
     let tokens = identity_tokens(app);
@@ -223,7 +239,8 @@ mod tests {
     use iskele_core::{DesktopApp, Rect, WindowId, WindowInfo, WindowState};
 
     use super::{
-        exec_basename, exec_has_basename, match_desktop_app, parse_cmdline_argv0, read_proc_cmdline,
+        exec_basename, exec_has_basename, match_desktop_app, match_desktop_app_with_pinned,
+        parse_cmdline_argv0, read_proc_cmdline,
     };
 
     fn app(id: &str, exec: &str, startup: Option<&str>) -> DesktopApp {
@@ -363,5 +380,72 @@ mod tests {
     fn reads_this_process_cmdline() {
         let argv0 = read_proc_cmdline(std::process::id()).expect("proc cmdline");
         assert_ne!(argv0, "");
+    }
+
+    #[test]
+    fn visible_entry_beats_earlier_no_display_alias() {
+        let mut hidden = app(
+            "com.google.Chrome.desktop",
+            "/usr/bin/google-chrome-stable %U",
+            Some("google-chrome"),
+        );
+        hidden.no_display = true;
+        let visible = app(
+            "google-chrome.desktop",
+            "/usr/bin/google-chrome-stable %U",
+            Some("google-chrome"),
+        );
+        let apps = vec![hidden, visible];
+        let matched = match_desktop_app(
+            &apps,
+            &window("Google-chrome", "google-chrome", None, None),
+            None,
+        )
+        .expect("match");
+        assert_eq!(matched.desktop_id, "google-chrome.desktop");
+    }
+
+    #[test]
+    fn pinned_entry_beats_earlier_unpinned_duplicate() {
+        let apps = vec![
+            app(
+                "com.google.Chrome.desktop",
+                "/usr/bin/google-chrome-stable %U",
+                Some("google-chrome"),
+            ),
+            app(
+                "google-chrome.desktop",
+                "/usr/bin/google-chrome-stable %U",
+                Some("google-chrome"),
+            ),
+        ];
+        let matched = match_desktop_app_with_pinned(
+            &apps,
+            &window("Google-chrome", "google-chrome", None, None),
+            None,
+            |id| id == "google-chrome.desktop",
+        )
+        .expect("match");
+        assert_eq!(matched.desktop_id, "google-chrome.desktop");
+    }
+
+    #[test]
+    fn pwa_startup_wm_instance_beats_browser_wm_class() {
+        let apps = vec![
+            app(
+                "google-chrome.desktop",
+                "/usr/bin/google-chrome-stable %U",
+                Some("google-chrome"),
+            ),
+            app(
+                "chrome-abc-Default.desktop",
+                "/opt/google/chrome/google-chrome --app-id=abc",
+                Some("crx_abc"),
+            ),
+        ];
+        let matched =
+            match_desktop_app(&apps, &window("Google-chrome", "crx_abc", None, None), None)
+                .expect("match");
+        assert_eq!(matched.desktop_id, "chrome-abc-Default.desktop");
     }
 }

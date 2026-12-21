@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use iskele_core::{DesktopApp, DesktopRepository, RecentFile, Result, WindowInfo};
 
-use crate::matcher::{match_desktop_app, read_proc_cmdline};
+use crate::matcher::{match_desktop_app, match_desktop_app_with_pinned, read_proc_cmdline};
 use crate::recent::recent_files_for_app;
 use crate::scanner::{
     current_desktop_envs, current_locale, default_recent_file, normalize_locale, scan_applications,
@@ -74,6 +74,21 @@ impl LocalDesktopRepository {
     /// Supplies argv0 for `pid` before falling back to `/proc/<pid>/cmdline`.
     pub fn set_process_cmdline(&mut self, pid: u32, argv0: impl Into<String>) {
         self.cmdline_overrides.insert(pid, argv0.into());
+    }
+
+    /// Matches `window` against scanned entries, preferring pinned desktop IDs on equal rank.
+    #[must_use]
+    pub fn match_window_preferring_pinned(
+        &self,
+        window: &WindowInfo,
+        pinned_ids: &[String],
+    ) -> Option<&DesktopApp> {
+        let cmdline = window.pid.and_then(|pid| self.cmdline_for(pid));
+        match_desktop_app_with_pinned(&self.apps, window, cmdline.as_deref(), |id| {
+            pinned_ids
+                .iter()
+                .any(|pinned| matcher::desktop_ids_match(pinned, id))
+        })
     }
 
     fn cmdline_for(&self, pid: u32) -> Option<String> {

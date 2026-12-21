@@ -23,6 +23,7 @@ use iskele_core::{
     MagnificationEngine, MonitorInfo, MultiMonitorMode, PinnedItem, Rect, SpringState,
     TrashService, WidgetAction, WidgetId, WindowId, WindowInfo, WindowTracker,
 };
+use iskele_desktop::matcher::desktop_ids_match;
 use iskele_desktop::{FreedesktopIconResolver, FreedesktopTrash, LocalDesktopRepository};
 use iskele_physics::{
     DefaultMagnificationEngine, SEPARATOR_WIDTH, bounce_offset, dock_bounds,
@@ -808,9 +809,16 @@ fn pinned_item_to_slot(
 ) -> DockSlotModel {
     match item {
         PinnedItem::App { desktop_id } => {
-            matched_desktop_ids.insert(desktop_id.clone());
             let app = st.desktop_repo.find_by_id(desktop_id);
-            let wins = grouped_windows.remove(desktop_id).unwrap_or_default();
+            let canonical_id = app.map_or(desktop_id.as_str(), |a| a.desktop_id.as_str());
+            matched_desktop_ids.insert(desktop_id.clone());
+            matched_desktop_ids.insert(canonical_id.to_owned());
+            let mut wins = grouped_windows.remove(canonical_id).unwrap_or_default();
+            if canonical_id != desktop_id
+                && let Some(extra) = grouped_windows.remove(desktop_id)
+            {
+                wins.extend(extra);
+            }
             let is_active = wins.iter().any(|w| w.is_active);
             let is_urgent = wins.iter().any(|w| w.state.urgent);
             DockSlotModel {
@@ -941,11 +949,24 @@ fn rebuild_slots(st: &mut SharedState) {
     let mut grouped_windows: HashMap<String, Vec<WindowInfo>> = HashMap::new();
     let mut ungrouped_windows: HashMap<String, Vec<WindowInfo>> = HashMap::new();
 
+    let pinned_ids: Vec<String> = st
+        .config
+        .pinned_items
+        .iter()
+        .filter_map(|item| match item {
+            PinnedItem::App { desktop_id } => Some(desktop_id.clone()),
+            _ => None,
+        })
+        .collect();
+
     for win in &st.windows {
         if win.state.skip_taskbar {
             continue;
         }
-        if let Some(app) = st.desktop_repo.match_window(win) {
+        if let Some(app) = st
+            .desktop_repo
+            .match_window_preferring_pinned(win, &pinned_ids)
+        {
             grouped_windows
                 .entry(app.desktop_id.clone())
                 .or_default()
@@ -987,6 +1008,25 @@ fn rebuild_slots(st: &mut SharedState) {
             continue;
         }
         let app = st.desktop_repo.find_by_id(&desktop_id);
+        // Merge duplicate alias desktop entries that share the same StartupWMClass with a pinned slot.
+        if let Some(wm_class) = app
+            .and_then(|a| a.startup_wm_class.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && let Some(pinned_slot) = leading_slots.iter_mut().find(|slot| {
+                matches!(&slot.kind, DockItemKind::Pinned(PinnedItem::App { desktop_id: pid })
+                    if st
+                        .desktop_repo
+                        .find_by_id(pid)
+                        .and_then(|pa| pa.startup_wm_class.as_deref())
+                        .is_some_and(|pw| pw.eq_ignore_ascii_case(wm_class)))
+            })
+        {
+            pinned_slot.windows.extend(wins);
+            pinned_slot.is_active = pinned_slot.windows.iter().any(|w| w.is_active);
+            pinned_slot.is_urgent = pinned_slot.windows.iter().any(|w| w.state.urgent);
+            continue;
+        }
         let is_active = wins.iter().any(|w| w.is_active);
         let is_urgent = wins.iter().any(|w| w.state.urgent);
         running_slots.push(DockSlotModel {
@@ -2436,12 +2476,9 @@ fn open_settings_dialog(
 }
 
 fn toggle_pin_app(st: &mut SharedState, desktop_id: &str) {
-    if let Some(pos) = st
-        .config
-        .pinned_items
-        .iter()
-        .position(|item| matches!(item, PinnedItem::App { desktop_id: id } if id == desktop_id))
-    {
+    if let Some(pos) = st.config.pinned_items.iter().position(|item| {
+        matches!(item, PinnedItem::App { desktop_id: id } if desktop_ids_match(id, desktop_id))
+    }) {
         st.config.pinned_items.remove(pos);
     } else {
         st.config.pinned_items.insert(
@@ -2488,11 +2525,9 @@ fn pin_dropped_path(st: &mut SharedState, path: &Path) -> bool {
     if path.extension().and_then(|e| e.to_str()) == Some("desktop")
         && let Some(id) = path.file_name().and_then(|s| s.to_str())
     {
-        let already = st
-            .config
-            .pinned_items
-            .iter()
-            .any(|item| matches!(item, PinnedItem::App { desktop_id } if desktop_id == id));
+        let already = st.config.pinned_items.iter().any(|item| {
+            matches!(item, PinnedItem::App { desktop_id } if desktop_ids_match(desktop_id, id))
+        });
         if !already {
             st.config.pinned_items.push(PinnedItem::App {
                 desktop_id: id.to_owned(),
