@@ -34,7 +34,7 @@ pub fn run_dock_app(
     mode: LaunchMode,
     smoke_test_ms: Option<u64>,
 ) -> Result<i32> {
-    let flags = if smoke_test_ms.is_some() {
+    let flags = if smoke_test_ms.is_some() || mode != LaunchMode::Dock {
         gio::ApplicationFlags::NON_UNIQUE
     } else {
         gio::ApplicationFlags::FLAGS_NONE
@@ -46,6 +46,7 @@ pub fn run_dock_app(
 
     let cfg_clone = config.clone();
     app.connect_activate(move |app| {
+        gtk4::Window::set_default_icon_name("io.github.kaptanoguz.iskele");
         if let Some(existing) = app.windows().first() {
             existing.present();
             return;

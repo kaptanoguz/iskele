@@ -43,6 +43,20 @@ cargo test --workspace
 cargo run -p iskele-app -- --version
 ```
 
+### Kurulum (Uygulama Menüsü)
+
+İskele'yi terminal açmadan uygulama menüsünden simgesiyle başlatmak için (sağ tıkta **Ayarlar**, **Kurulum Sihirbazı** ve **Cinnamon Panelini Geri Yükle** aksiyonlarıyla):
+
+```bash
+./scripts/install-local.sh
+```
+
+Kaldırmak için:
+
+```bash
+./scripts/install-local.sh --uninstall
+```
+
 ## Lisans
 
 [MIT](LICENSE)

@@ -1,0 +1,31 @@
+[Desktop Entry]
+Type=Application
+Name=İskele
+GenericName=Floating Dock
+GenericName[tr]=Yüzen Dock
+Comment=Floating X11 dock and widget suite for Cinnamon
+Comment[tr]=Cinnamon için hafif yüzen dock ve widget paketi
+Exec=iskele
+Icon=io.github.kaptanoguz.iskele
+Terminal=false
+Categories=Utility;System;
+Keywords=dock;panel;taskbar;widgets;iskele;cinnamon;
+Keywords[tr]=dock;panel;görev çubuğu;araçlar;iskele;cinnamon;
+StartupNotify=false
+StartupWMClass=io.github.kaptanoguz.iskele
+Actions=settings;setup;restore-panel;
+
+[Desktop Action settings]
+Name=Settings
+Name[tr]=Ayarlar
+Exec=iskele --settings
+
+[Desktop Action setup]
+Name=Setup Wizard
+Name[tr]=Kurulum Sihirbazı
+Exec=iskele --setup
+
+[Desktop Action restore-panel]
+Name=Restore Cinnamon Panel
+Name[tr]=Cinnamon Panelini Geri Yükle
+Exec=iskele --restore-cinnamon-panel
