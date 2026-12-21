@@ -739,8 +739,10 @@ dependencies = [
 name = "iskele-settings-ui"
 version = "0.1.0"
 dependencies = [
+ "dirs",
  "gtk4",
  "iskele-core",
+ "iskele-desktop",
  "iskele-theme",
 ]
 

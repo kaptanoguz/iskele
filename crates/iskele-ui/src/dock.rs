@@ -1,7 +1,7 @@
 //! Floating GTK4 + `gdk4-x11` dock window, glass rendering, magnification, and interactions.
 
 use crate::flyouts::{
-    AppMenuCallbacks, show_app_group, show_app_jump_list, show_dock_context_menu,
+    AppMenuCallbacks, DockMenuContext, show_app_group, show_app_jump_list, show_dock_context_menu,
     show_folder_stack, show_trash_popover, show_window_previews,
 };
 use crate::launcher::launch_desktop_app;
@@ -151,6 +151,7 @@ struct PackedDock {
     pill_w: f64,
     pill_h: f64,
     icons_len: f64,
+    effective_base: f64,
     slots: Vec<PackedSlot>,
     widget_x: i32,
     widget_y: i32,
@@ -315,6 +316,9 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
         flyout_position(initial_config.position),
         &worker,
     )));
+    widgets_bar
+        .borrow()
+        .set_dark_mode(state.borrow().theme_runtime.theme().is_dark);
 
     // Position widget chips explicitly via margin_start/margin_top so they move in lockstep with the pill.
     let anchor_box = gtk4::Box::builder()
@@ -339,6 +343,64 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
         .child(&overlay)
         .build();
     dock_window.add_css_class("iskele-window");
+
+    // Wire Settings / Setup callbacks into QuickSettings flyout footer buttons.
+    {
+        let app_s = app.clone();
+        let dw_s = dock_window.clone();
+        let da_s = drawing_area.clone();
+        let st_s = Rc::clone(&state);
+        let wb_s = Rc::clone(&widgets_bar);
+        let ab_s = anchor_box.clone();
+
+        let app_w = app.clone();
+        let dw_w = dock_window.clone();
+        let da_w = drawing_area.clone();
+        let st_w = Rc::clone(&state);
+        let wb_w = Rc::clone(&widgets_bar);
+        let ab_w = anchor_box.clone();
+
+        widgets_bar.borrow().set_shell_actions(
+            Some(Rc::new(move || {
+                open_settings_dialog(&app_s, &dw_s, &da_s, &st_s, &wb_s, &ab_s);
+            })),
+            Some(Rc::new(move || {
+                open_setup_wizard(&app_w, &dw_w, &da_w, &st_w, &wb_w, &ab_w);
+            })),
+        );
+    }
+
+    // Allow right-clicking anywhere on the widget bar to open the rich Dock Context Menu.
+    {
+        let ab_rclick = gtk4::GestureClick::builder()
+            .button(3)
+            .propagation_phase(gtk4::PropagationPhase::Capture)
+            .build();
+        let app_rc = app.clone();
+        let dw_rc = dock_window.clone();
+        let da_rc = drawing_area.clone();
+        let st_rc = Rc::clone(&state);
+        let wb_rc = Rc::clone(&widgets_bar);
+        let ab_rc = anchor_box.clone();
+        ab_rclick.connect_pressed(move |g, _n, x, y| {
+            let (ox, oy) = (
+                f64::from(ab_rc.margin_start()),
+                f64::from(ab_rc.margin_top()),
+            );
+            g.set_state(gtk4::EventSequenceState::Claimed);
+            show_bg_context_menu(
+                &app_rc,
+                &dw_rc,
+                &da_rc,
+                &st_rc,
+                &wb_rc,
+                &ab_rc,
+                ox + x,
+                oy + y,
+            );
+        });
+        anchor_box.add_controller(ab_rclick);
+    }
 
     // Configure X11 dock window properties and geometry on realize and map.
     let st_realize = Rc::clone(&state);
@@ -822,8 +884,11 @@ fn pinned_item_to_slot(
             id: "launcher".to_owned(),
             label: "Applications".to_owned(),
             icon_candidates: vec![
-                "start-here".to_owned(),
-                "distributor-logo".to_owned(),
+                "linuxmint-logo-filled-ring".to_owned(),
+                "linuxmint-logo-ring".to_owned(),
+                "linuxmint-logo-badge".to_owned(),
+                "linuxmint-logo".to_owned(),
+                "distributor-logo-linux-mint".to_owned(),
                 "view-app-grid-symbolic".to_owned(),
                 "applications-other".to_owned(),
             ],
@@ -1012,6 +1077,41 @@ fn compute_target_layout(st: &SharedState, pointer_pill_main: Option<f64>) -> Do
     )
 }
 
+/// Computes resting `(eff_base, eff_spacing, eff_pad_main)` for `avail_for_icons` so
+/// icons stay as large as possible before scaling down cleanly to avoid clipping.
+fn solve_icon_fit(
+    icon_count: f64,
+    sep_count: f64,
+    total_slots: usize,
+    scale_sum: f64,
+    base: f64,
+    spacing: f64,
+    pad_main: f64,
+    avail_for_icons: f64,
+) -> (f64, f64, f64) {
+    let gaps = total_slots.saturating_sub(1) as f64;
+    let natural = pad_main * 2.0 + scale_sum * base + sep_count * SEPARATOR_WIDTH + gaps * spacing;
+    if natural <= avail_for_icons || icon_count <= 0.0 {
+        return (base, spacing, pad_main);
+    }
+
+    // First trim padding and spacing so icons remain full-sized as long as possible.
+    let eff_pad_main = pad_main.min(8.0);
+    let eff_spacing = spacing.min(4.0);
+    let trimmed =
+        eff_pad_main * 2.0 + scale_sum * base + sep_count * SEPARATOR_WIDTH + gaps * eff_spacing;
+    if trimmed <= avail_for_icons {
+        return (base, eff_spacing, eff_pad_main);
+    }
+
+    // Still tight: tighten spacing/padding minimally and solve directly for effective icon size.
+    let min_pad = pad_main.min(6.0);
+    let min_sp = spacing.min(3.0);
+    let fixed = min_pad * 2.0 + sep_count * SEPARATOR_WIDTH + gaps * min_sp;
+    let eff_base = ((avail_for_icons - fixed) / scale_sum.max(1.0)).clamp(30.0, base);
+    (eff_base, min_sp, min_pad)
+}
+
 /// Packs slots in lockstep with their current sprung `scale` values and centers the
 /// unified pill (icons + inline widgets) horizontally inside `(win_w, win_h)`.
 fn pack_sprung_slots(st: &SharedState, win_w: f64, win_h: f64, widget_w: f64) -> PackedDock {
@@ -1020,10 +1120,63 @@ fn pack_sprung_slots(st: &SharedState, win_w: f64, win_h: f64, widget_w: f64) ->
     let pad_main = st.config.geometry.padding_main;
     let pad_cross = st.config.geometry.padding_cross;
 
-    // Constant pill height — never jumps vertically when icons magnify, while accommodating tall widget cards.
-    let pill_h = (base + pad_cross * 2.0).max(st.last_widgets_h + pad_cross * 1.4);
+    let widget_section_w = if widget_w > 0.0 {
+        widget_w + WIDGET_DIVIDER_GAP + 10.0
+    } else {
+        0.0
+    };
+    let window_main = match st.config.position {
+        DockPosition::Bottom => win_w,
+        DockPosition::Left | DockPosition::Right => win_h,
+    };
+    let avail_for_icons = (window_main - widget_section_w).max(160.0);
 
-    let mut cursor = pad_main;
+    let mut icon_count = 0.0;
+    let mut sep_count = 0.0;
+    let mut scale_sum = 0.0;
+    for slot in &st.slots {
+        if slot.is_separator {
+            sep_count += 1.0;
+        } else {
+            icon_count += 1.0;
+            let sc = st
+                .springs
+                .get(&slot.id)
+                .map_or(1.0, |sp| sp.value.clamp(0.8, 2.5));
+            scale_sum += sc;
+        }
+    }
+
+    // Pill height depends ONLY on resting icon fit (never jumps during hover magnification!).
+    let (rest_base, _, _) = solve_icon_fit(
+        icon_count,
+        sep_count,
+        st.slots.len(),
+        icon_count,
+        base,
+        spacing,
+        pad_main,
+        avail_for_icons,
+    );
+    let pad_c = if rest_base < base {
+        pad_cross.min(8.0)
+    } else {
+        pad_cross
+    };
+    let pill_h = (rest_base + pad_c * 2.0).max(st.last_widgets_h + 12.0);
+
+    let (eff_base, eff_spacing, eff_pad_main) = solve_icon_fit(
+        icon_count,
+        sep_count,
+        st.slots.len(),
+        scale_sum,
+        base,
+        spacing,
+        pad_main,
+        avail_for_icons,
+    );
+
+    let mut cursor = eff_pad_main;
     let mut local_slots = Vec::with_capacity(st.slots.len());
     for (idx, slot) in st.slots.iter().enumerate() {
         let scale = if slot.is_separator {
@@ -1036,67 +1189,21 @@ fn pack_sprung_slots(st: &SharedState, win_w: f64, win_h: f64, widget_w: f64) ->
         let width = if slot.is_separator {
             SEPARATOR_WIDTH
         } else {
-            base * scale
+            eff_base * scale
         };
         let lift = if slot.is_separator || !st.config.animations.hover_lift {
             0.0
         } else {
-            ((scale - 1.0) * base * 0.5).max(0.0)
+            ((scale - 1.0) * eff_base * 0.5).max(0.0)
         };
         let center_local = cursor + width * 0.5;
         local_slots.push((center_local, width, lift));
         cursor += width;
         if idx + 1 < st.slots.len() {
-            cursor += spacing;
+            cursor += eff_spacing;
         }
     }
-    let mut icons_len = cursor + pad_main;
-
-    let widget_section_w = if widget_w > 0.0 {
-        widget_w + WIDGET_DIVIDER_GAP + 10.0
-    } else {
-        0.0
-    };
-
-    // If icons + widgets exceed the window width (e.g. many open windows + CoolDock cards on a 1260px HiDPI screen),
-    // gently compress icon size/spacing so all icons AND all modular widget cards fit cleanly without clipping.
-    let window_main = match st.config.position {
-        DockPosition::Bottom => win_w,
-        DockPosition::Left | DockPosition::Right => win_h,
-    };
-    let avail_for_icons = (window_main - widget_section_w).max(120.0);
-    if icons_len > avail_for_icons && icons_len > 1.0 {
-        let ratio = (avail_for_icons / icons_len).clamp(0.55, 1.0);
-        let pad_m = (pad_main * ratio).max(6.0);
-        let sp = (spacing * ratio).max(3.0);
-        let mut c = pad_m;
-        local_slots.clear();
-        for (idx, slot) in st.slots.iter().enumerate() {
-            let scale = if slot.is_separator {
-                1.0
-            } else {
-                st.springs
-                    .get(&slot.id)
-                    .map_or(1.0, |sp_st| sp_st.value.clamp(0.8, 2.5))
-            };
-            let width = if slot.is_separator {
-                SEPARATOR_WIDTH
-            } else {
-                (base * ratio) * scale
-            };
-            let lift = if slot.is_separator || !st.config.animations.hover_lift {
-                0.0
-            } else {
-                ((scale - 1.0) * (base * ratio) * 0.5).max(0.0)
-            };
-            local_slots.push((c + width * 0.5, width, lift));
-            c += width;
-            if idx + 1 < st.slots.len() {
-                c += sp;
-            }
-        }
-        icons_len = c + pad_m;
-    }
+    let icons_len = cursor + eff_pad_main;
 
     let (pill_x, pill_y, pill_w, pill_draw_h) = match st.config.position {
         DockPosition::Bottom => {
@@ -1158,6 +1265,7 @@ fn pack_sprung_slots(st: &SharedState, win_w: f64, win_h: f64, widget_w: f64) ->
         pill_w,
         pill_h: pill_draw_h,
         icons_len,
+        effective_base: rest_base,
         slots,
         widget_x,
         widget_y,
@@ -1223,8 +1331,24 @@ fn sync_window_geometry(
         .max(180.0)
         .min((mon_logical_main - 16.0).max(240.0));
 
-    let pill_h = (st.config.geometry.icon_size + st.config.geometry.padding_cross * 2.0)
-        .max(widget_h + st.config.geometry.padding_cross * 1.4);
+    let icon_count = st.slots.iter().filter(|s| !s.is_separator).count() as f64;
+    let sep_count = st.slots.iter().filter(|s| s.is_separator).count() as f64;
+    let (rest_base, _, _) = solve_icon_fit(
+        icon_count,
+        sep_count,
+        st.slots.len(),
+        icon_count,
+        st.config.geometry.icon_size,
+        st.config.geometry.icon_spacing,
+        st.config.geometry.padding_main,
+        (main_len - widget_reserve).max(160.0),
+    );
+    let pad_c = if rest_base < st.config.geometry.icon_size {
+        st.config.geometry.padding_cross.min(8.0)
+    } else {
+        st.config.geometry.padding_cross
+    };
+    let pill_h = (rest_base + pad_c * 2.0).max(widget_h + 12.0);
     st.last_pill_height_logical = pill_h;
     let cross_size = pill_h + EXTRA_LIFT_HEADROOM;
 
@@ -1543,10 +1667,15 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
         GlassMode::Matte => {}
     }
 
-    // Subtle divider before widget chips when widgets are present.
+    // Subtle theme-aware divider before widget chips when widgets are present.
+    let (div_r, div_g, div_b, div_a) = if is_dark {
+        (1.0, 1.0, 1.0, 0.18)
+    } else {
+        (0.10, 0.14, 0.22, 0.22)
+    };
     if widget_w > 0.0 && st.config.position == DockPosition::Bottom {
         let div_x = pill_x + packed.icons_len;
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
+        cr.set_source_rgba(div_r, div_g, div_b, div_a);
         cr.rectangle(div_x, pill_y + 12.0, 1.0, (pill_draw_h - 24.0).max(8.0));
         let _ = cr.fill();
     }
@@ -1577,7 +1706,7 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
                     1.0,
                 ),
             };
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
+            cr.set_source_rgba(div_r, div_g, div_b, (div_a + 0.04).min(1.0));
             cr.rectangle(sx, sy, sw, sh);
             let _ = cr.fill();
             continue;
@@ -1596,18 +1725,30 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
         });
 
         let (ix, iy) = match st.config.position {
-            DockPosition::Bottom => (
-                pslot.center_main - icon_px * 0.5,
-                h - st.config.geometry.padding_cross - icon_px - pslot.lift - bounce,
-            ),
-            DockPosition::Left => (
-                st.config.geometry.padding_cross + pslot.lift + bounce,
-                pslot.center_main - icon_px * 0.5,
-            ),
-            DockPosition::Right => (
-                w - st.config.geometry.padding_cross - icon_px - pslot.lift - bounce,
-                pslot.center_main - icon_px * 0.5,
-            ),
+            DockPosition::Bottom => {
+                let rest_y = pill_y + (pill_draw_h - packed.effective_base) * 0.5;
+                let grow_up = (icon_px - packed.effective_base).max(0.0);
+                (
+                    pslot.center_main - icon_px * 0.5,
+                    rest_y - grow_up - pslot.lift - bounce,
+                )
+            }
+            DockPosition::Left => {
+                let rest_x = pill_x + (pill_w - packed.effective_base) * 0.5;
+                let grow_out = (icon_px - packed.effective_base).max(0.0);
+                (
+                    rest_x + grow_out + pslot.lift + bounce,
+                    pslot.center_main - icon_px * 0.5,
+                )
+            }
+            DockPosition::Right => {
+                let rest_x = pill_x + (pill_w - packed.effective_base) * 0.5;
+                let grow_out = (icon_px - packed.effective_base).max(0.0);
+                (
+                    rest_x - grow_out - pslot.lift - bounce,
+                    pslot.center_main - icon_px * 0.5,
+                )
+            }
         };
 
         if st.hovered_slot_id.as_deref() == Some(slot_model.id.as_str()) {
@@ -1645,12 +1786,13 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
             } else {
                 parse_hex_rgba(&theme.palette.indicator_running).unwrap_or((0.55, 0.72, 0.98, 1.0))
             };
-            let dot_r = if slot_model.is_active { 3.0 } else { 2.2 };
+            let dot_r = if slot_model.is_active { 2.8 } else { 2.1 };
             let (dx, dy) = match st.config.position {
-                DockPosition::Bottom => (pslot.center_main, h - 4.5),
-                DockPosition::Left => (4.5, pslot.center_main),
-                DockPosition::Right => (w - 4.5, pslot.center_main),
+                DockPosition::Bottom => (pslot.center_main, pill_y + pill_draw_h - 3.5),
+                DockPosition::Left => (pill_x + 3.5, pslot.center_main),
+                DockPosition::Right => (pill_x + pill_w - 3.5, pslot.center_main),
             };
+            cr.new_path();
             cr.set_source_rgba(ir, ig, ib, ia);
             cr.arc(dx, dy, dot_r, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
@@ -1964,6 +2106,13 @@ fn handle_right_click(
                 let st_mr = Rc::clone(st_rc);
                 let da_mr = da.clone();
 
+                let app_open_s = app.clone();
+                let dw_open_s = dock_win.clone();
+                let da_open_s = da.clone();
+                let st_open_s = Rc::clone(st_rc);
+                let wb_open_s = Rc::clone(wb_rc);
+                let ab_open_s = ab.clone();
+
                 show_app_jump_list(
                     da,
                     pointing,
@@ -2000,6 +2149,16 @@ fn handle_right_click(
                             move_pinned_app(&mut s, id, 1);
                             da_mr.queue_draw();
                         }),
+                        on_open_settings: Some(Rc::new(move || {
+                            open_settings_dialog(
+                                &app_open_s,
+                                &dw_open_s,
+                                &da_open_s,
+                                &st_open_s,
+                                &wb_open_s,
+                                &ab_open_s,
+                            );
+                        })),
                     },
                 );
                 return;
@@ -2008,12 +2167,53 @@ fn handle_right_click(
     }
     drop(st);
 
+    show_bg_context_menu(app, dock_win, da, st_rc, wb_rc, ab, x, y);
+}
+
+fn show_bg_context_menu(
+    app: &gtk4::Application,
+    dock_win: &gtk4::ApplicationWindow,
+    da: &gtk4::DrawingArea,
+    st_rc: &Rc<RefCell<SharedState>>,
+    wb_rc: &Rc<RefCell<WidgetsBar>>,
+    ab: &gtk4::Box,
+    x: f64,
+    y: f64,
+) {
+    let (pop_pos, glass_mode, theme_id, hide_mode) = {
+        let st = st_rc.borrow();
+        (
+            flyout_position(st.config.position),
+            st.config.appearance.glass_mode,
+            st.config.appearance.theme_id.clone(),
+            st.config.hide_mode,
+        )
+    };
     let bg_rect = Some(gdk::Rectangle::new(
         x.round() as i32,
         y.round() as i32,
         4,
         4,
     ));
+
+    let st_gm = Rc::clone(st_rc);
+    let dw_gm = dock_win.clone();
+    let da_gm = da.clone();
+    let wb_gm = Rc::clone(wb_rc);
+    let ab_gm = ab.clone();
+
+    let st_th = Rc::clone(st_rc);
+    let dw_th = dock_win.clone();
+    let da_th = da.clone();
+    let wb_th = Rc::clone(wb_rc);
+    let ab_th = ab.clone();
+
+    let st_hm = Rc::clone(st_rc);
+    let dw_hm = dock_win.clone();
+    let da_hm = da.clone();
+    let wb_hm = Rc::clone(wb_rc);
+    let ab_hm = ab.clone();
+
     let st_setup = Rc::clone(st_rc);
     let app_setup = app.clone();
     let dock_win_w = dock_win.clone();
@@ -2037,29 +2237,52 @@ fn handle_right_click(
         da,
         bg_rect,
         pop_pos,
-        Rc::new(move || {
-            open_setup_wizard(&app_setup, &dock_win_w, &da_w, &st_setup, &wb_w, &ab_w);
-        }),
-        Rc::new(move || {
-            open_settings_dialog(
-                &app_settings,
-                &dock_win_s,
-                &da_s,
-                &st_settings,
-                &wb_s,
-                &ab_s,
-            );
-        }),
-        Rc::new(move || {
-            let mut s = st_refresh.borrow_mut();
-            let _ = s.desktop_repo.refresh();
-            s.icon_cache.clear();
-            rebuild_slots(&mut s);
-            da_refresh.queue_draw();
-        }),
-        Rc::new(move || {
-            app_quit.quit();
-        }),
+        &DockMenuContext {
+            glass_mode,
+            theme_id,
+            hide_mode,
+            on_set_glass_mode: Rc::new(move |mode| {
+                let mut updated = st_gm.borrow().config.clone();
+                updated.appearance.glass_mode = mode;
+                let _ = save_config(&default_config_path(), &updated);
+                apply_updated_config(&updated, &st_gm, &dw_gm, &da_gm, &wb_gm, &ab_gm);
+            }),
+            on_set_theme: Rc::new(move |tid| {
+                let mut updated = st_th.borrow().config.clone();
+                updated.appearance.theme_id = tid;
+                let _ = save_config(&default_config_path(), &updated);
+                apply_updated_config(&updated, &st_th, &dw_th, &da_th, &wb_th, &ab_th);
+            }),
+            on_set_hide_mode: Rc::new(move |hm| {
+                let mut updated = st_hm.borrow().config.clone();
+                updated.hide_mode = hm;
+                let _ = save_config(&default_config_path(), &updated);
+                apply_updated_config(&updated, &st_hm, &dw_hm, &da_hm, &wb_hm, &ab_hm);
+            }),
+            on_setup: Rc::new(move || {
+                open_setup_wizard(&app_setup, &dock_win_w, &da_w, &st_setup, &wb_w, &ab_w);
+            }),
+            on_settings: Rc::new(move || {
+                open_settings_dialog(
+                    &app_settings,
+                    &dock_win_s,
+                    &da_s,
+                    &st_settings,
+                    &wb_s,
+                    &ab_s,
+                );
+            }),
+            on_refresh_apps: Rc::new(move || {
+                let mut s = st_refresh.borrow_mut();
+                let _ = s.desktop_repo.refresh();
+                s.icon_cache.clear();
+                rebuild_slots(&mut s);
+                da_refresh.queue_draw();
+            }),
+            on_quit: Rc::new(move || {
+                app_quit.quit();
+            }),
+        },
     );
 }
 
@@ -2074,12 +2297,14 @@ fn apply_updated_config(
     let mut s = st_rc.borrow_mut();
     s.config = updated.clone();
     s.theme_runtime.apply(&updated.appearance);
+    let is_dark = s.theme_runtime.theme().is_dark;
     s.icon_cache.clear();
     s.wallpaper_cache.invalidate();
     s.leave_grace_started = None;
     let worker = Rc::clone(&s.worker);
     {
         let mut bar = wb_rc.borrow_mut();
+        bar.set_dark_mode(is_dark);
         bar.set_flyout_position(flyout_position(updated.position));
         bar.set_orientation(match updated.position {
             DockPosition::Bottom => gtk4::Orientation::Horizontal,

@@ -40,7 +40,7 @@ pub(crate) fn generate_gtk_css(theme: &ThemeDefinition, appearance: &AppearanceC
     );
     sheet.out.push('\n');
     define_palette(&mut sheet, &colors);
-    define_fills(&mut sheet, appearance.glass_mode, opacity);
+    define_fills(&mut sheet, theme.is_dark, appearance.glass_mode, opacity);
     write_rules(
         &mut sheet,
         appearance.glass_mode,
@@ -67,21 +67,29 @@ fn define_palette(sheet: &mut Sheet, colors: &CssColors) {
     sheet.out.push('\n');
 }
 
-fn define_fills(sheet: &mut Sheet, mode: GlassMode, opacity: f64) {
+fn define_fills(sheet: &mut Sheet, is_dark: bool, mode: GlassMode, opacity: f64) {
     let dock_alpha = dock_fill_alpha(mode, opacity);
     let flyout_alpha = (opacity + 0.20).clamp(0.80, 0.96);
     let strip_alpha = (opacity + 0.12).clamp(0.64, 0.92);
     let island_alpha = (opacity + 0.20).clamp(0.84, 0.96);
-    let (card_bg, card_border) = match mode {
-        GlassMode::Glass => (
+    let (card_bg, card_border) = match (mode, is_dark) {
+        (GlassMode::Glass, true) => (
             alpha_color("iskele_dock_bg", 0.44),
             alpha_color("iskele_specular", 0.32),
         ),
-        GlassMode::SemiMatte => (
+        (GlassMode::Glass, false) => (
+            alpha_color("iskele_dock_bg", 0.58),
+            alpha_color("iskele_text_primary", 0.14),
+        ),
+        (GlassMode::SemiMatte, true) => (
             alpha_color("iskele_text_primary", 0.09),
             alpha_color("iskele_text_primary", 0.14),
         ),
-        GlassMode::Matte => (
+        (GlassMode::SemiMatte | GlassMode::Matte, false) => (
+            alpha_color("iskele_text_primary", 0.07),
+            alpha_color("iskele_text_primary", 0.14),
+        ),
+        (GlassMode::Matte, true) => (
             alpha_color("iskele_text_primary", 0.08),
             alpha_color("iskele_text_primary", 0.12),
         ),

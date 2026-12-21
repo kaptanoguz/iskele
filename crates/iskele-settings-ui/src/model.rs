@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use iskele_core::{
-    DockPosition, GlassMode, HideMode, IskeleConfig, MultiMonitorMode, ThemeProvider, WidgetId,
-    WidgetPlacement,
+    DockPosition, FolderStackViewMode, GlassMode, HideMode, IskeleConfig, MultiMonitorMode,
+    PinnedItem, ThemeProvider, WidgetId, WidgetPlacement,
 };
 use iskele_theme::DefaultThemeProvider;
 
@@ -69,6 +69,208 @@ pub(crate) const fn widget_label(id: WidgetId) -> &'static str {
         WidgetId::Screenshot => "Screenshot",
         WidgetId::Tray => "System tray",
     }
+}
+
+#[must_use]
+pub(crate) const fn widget_description(id: WidgetId) -> &'static str {
+    match id {
+        WidgetId::Clock => "Two-line clock with date and calendar popover.",
+        WidgetId::Weather => "Current temperature, wind speed, and forecast.",
+        WidgetId::DayProgress => "CoolDock-style 3×10 dot-matrix day progress.",
+        WidgetId::Stopwatch => "Live tenths stopwatch with inline controls.",
+        WidgetId::Countdown => "Quick countdown timer pill.",
+        WidgetId::Focus => "Pomodoro focus session timer with DND option.",
+        WidgetId::SystemStats => "Live CPU sparkline and circular RAM gauge.",
+        WidgetId::NetSpeed => "Dual-curve download and upload speed graph.",
+        WidgetId::Battery => "Circular charge percentage ring gauge.",
+        WidgetId::BluetoothBattery => "Connected Bluetooth devices and battery.",
+        WidgetId::Storage => "Circular root disk usage ring gauge.",
+        WidgetId::Media => "Now Playing card with album art and controls.",
+        WidgetId::Audio => "Volume level, mute toggle, and output sink.",
+        WidgetId::QuickSettings => "Circular Wi-Fi, Bluetooth, DND & brightness.",
+        WidgetId::KeyboardLayout => "One-click keyboard layout switcher keycap.",
+        WidgetId::Screenshot => "Region, window, and fullscreen capture pill.",
+        WidgetId::Tray => "StatusNotifier background tray items.",
+    }
+}
+
+#[must_use]
+pub(crate) const fn widget_icon_name(id: WidgetId) -> &'static str {
+    match id {
+        WidgetId::Clock => "preferences-system-time-symbolic",
+        WidgetId::Weather => "weather-few-clouds-symbolic",
+        WidgetId::DayProgress => "view-grid-symbolic",
+        WidgetId::Stopwatch => "alarm-symbolic",
+        WidgetId::Countdown => "appointment-soon-symbolic",
+        WidgetId::Focus => "emblem-default-symbolic",
+        WidgetId::SystemStats => "utilities-system-monitor-symbolic",
+        WidgetId::NetSpeed => "network-transmit-receive-symbolic",
+        WidgetId::Battery => "battery-good-symbolic",
+        WidgetId::BluetoothBattery => "bluetooth-symbolic",
+        WidgetId::Storage => "drive-harddisk-symbolic",
+        WidgetId::Media => "audio-x-generic-symbolic",
+        WidgetId::Audio => "audio-volume-high-symbolic",
+        WidgetId::QuickSettings => "preferences-system-symbolic",
+        WidgetId::KeyboardLayout => "input-keyboard-symbolic",
+        WidgetId::Screenshot => "camera-photo-symbolic",
+        WidgetId::Tray => "open-menu-symbolic",
+    }
+}
+
+/// One-click widget preset bundles offered inside the Widgets settings page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WidgetPreset {
+    Minimal,
+    Studio,
+    Productivity,
+    System,
+}
+
+impl WidgetPreset {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Minimal,
+        Self::Studio,
+        Self::Productivity,
+        Self::System,
+    ];
+
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Minimal => "Minimal",
+            Self::Studio => "CoolDock Studio",
+            Self::Productivity => "Productivity",
+            Self::System => "System Monitor",
+        }
+    }
+}
+
+pub(crate) fn apply_widget_preset(config: &mut IskeleConfig, preset: WidgetPreset) {
+    let items: &[(WidgetId, bool)] = match preset {
+        WidgetPreset::Minimal => &[(WidgetId::QuickSettings, false), (WidgetId::Clock, false)],
+        WidgetPreset::Studio => &[
+            (WidgetId::Media, false),
+            (WidgetId::SystemStats, true),
+            (WidgetId::DayProgress, false),
+            (WidgetId::QuickSettings, false),
+            (WidgetId::Screenshot, false),
+            (WidgetId::Clock, false),
+        ],
+        WidgetPreset::Productivity => &[
+            (WidgetId::Media, true),
+            (WidgetId::Focus, false),
+            (WidgetId::Stopwatch, false),
+            (WidgetId::DayProgress, false),
+            (WidgetId::Weather, false),
+            (WidgetId::Clock, false),
+        ],
+        WidgetPreset::System => &[
+            (WidgetId::SystemStats, false),
+            (WidgetId::NetSpeed, false),
+            (WidgetId::Battery, false),
+            (WidgetId::Storage, false),
+            (WidgetId::Audio, false),
+            (WidgetId::QuickSettings, false),
+            (WidgetId::Clock, false),
+        ],
+    };
+    let enabled: Vec<WidgetPlacement> = items
+        .iter()
+        .map(|&(id, compact)| WidgetPlacement {
+            id,
+            enabled: true,
+            compact,
+            settings: WidgetPlacement::default().settings,
+        })
+        .collect();
+    config.dock_widgets = normalize_dock_widgets(&enabled);
+}
+
+/// System shortcuts editable on the Dock Items page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SystemShortcut {
+    Launcher,
+    DownloadsStack,
+    ShowDesktop,
+    Trash,
+    Expo,
+}
+
+#[must_use]
+pub(crate) fn has_system_item(config: &IskeleConfig, shortcut: SystemShortcut) -> bool {
+    config.pinned_items.iter().any(|item| match shortcut {
+        SystemShortcut::Launcher => matches!(item, PinnedItem::Launcher),
+        SystemShortcut::DownloadsStack => matches!(item, PinnedItem::FolderStack { .. }),
+        SystemShortcut::ShowDesktop => matches!(item, PinnedItem::ShowDesktop),
+        SystemShortcut::Trash => matches!(item, PinnedItem::Trash),
+        SystemShortcut::Expo => matches!(item, PinnedItem::Expo),
+    })
+}
+
+pub(crate) fn set_system_item(config: &mut IskeleConfig, shortcut: SystemShortcut, enabled: bool) {
+    let matches = |item: &PinnedItem| match shortcut {
+        SystemShortcut::Launcher => matches!(item, PinnedItem::Launcher),
+        SystemShortcut::DownloadsStack => matches!(item, PinnedItem::FolderStack { .. }),
+        SystemShortcut::ShowDesktop => matches!(item, PinnedItem::ShowDesktop),
+        SystemShortcut::Trash => matches!(item, PinnedItem::Trash),
+        SystemShortcut::Expo => matches!(item, PinnedItem::Expo),
+    };
+    if !enabled {
+        config.pinned_items.retain(|item| !matches(item));
+        return;
+    }
+    if config.pinned_items.iter().any(matches) {
+        return;
+    }
+    match shortcut {
+        SystemShortcut::Launcher => config.pinned_items.insert(0, PinnedItem::Launcher),
+        SystemShortcut::DownloadsStack => {
+            if let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) {
+                config.pinned_items.push(PinnedItem::FolderStack {
+                    path: dir,
+                    label: "Downloads".to_owned(),
+                    view_mode: FolderStackViewMode::Grid,
+                });
+            }
+        }
+        SystemShortcut::ShowDesktop => config.pinned_items.push(PinnedItem::ShowDesktop),
+        SystemShortcut::Trash => config.pinned_items.push(PinnedItem::Trash),
+        SystemShortcut::Expo => config.pinned_items.push(PinnedItem::Expo),
+    }
+}
+
+#[must_use]
+pub(crate) fn add_pinned_app(config: &mut IskeleConfig, desktop_id: &str) -> bool {
+    let id = desktop_id.trim();
+    if id.is_empty()
+        || config
+            .pinned_items
+            .iter()
+            .any(|p| matches!(p, PinnedItem::App { desktop_id: existing } if existing == id))
+    {
+        return false;
+    }
+    let insert_at = config
+        .pinned_items
+        .iter()
+        .position(|p| matches!(p, PinnedItem::Separator))
+        .unwrap_or(config.pinned_items.len());
+    config.pinned_items.insert(
+        insert_at,
+        PinnedItem::App {
+            desktop_id: id.to_owned(),
+        },
+    );
+    true
+}
+
+#[must_use]
+pub(crate) fn remove_pinned_item(config: &mut IskeleConfig, index: usize) -> bool {
+    if index >= config.pinned_items.len() {
+        return false;
+    }
+    config.pinned_items.remove(index);
+    true
 }
 
 /// Top-strip column edited by the settings window.
@@ -1371,6 +1573,42 @@ mod tests {
         let loaded = iskele_core::config::load_config(&path).expect("reload");
         assert_eq!(loaded.position, DockPosition::Left);
         assert_eq!(loaded.dock_widgets[0].id, config.dock_widgets[0].id);
+    }
+
+    #[test]
+    fn widget_presets_and_system_items_work_cleanly() {
+        let mut cfg = IskeleConfig::default();
+        apply_widget_preset(&mut cfg, WidgetPreset::Studio);
+        let enabled_ids: Vec<WidgetId> = cfg
+            .dock_widgets
+            .iter()
+            .filter(|w| w.enabled)
+            .map(|w| w.id)
+            .collect();
+        assert_eq!(
+            enabled_ids,
+            vec![
+                WidgetId::Media,
+                WidgetId::SystemStats,
+                WidgetId::DayProgress,
+                WidgetId::QuickSettings,
+                WidgetId::Screenshot,
+                WidgetId::Clock,
+            ]
+        );
+        assert_eq!(cfg.dock_widgets.len(), NON_AI_WIDGETS.len());
+
+        for id in NON_AI_WIDGETS {
+            assert_ne!(widget_description(*id), "");
+            assert_ne!(widget_icon_name(*id), "");
+        }
+
+        assert!(add_pinned_app(&mut cfg, "firefox.desktop"));
+        assert!(!add_pinned_app(&mut cfg, "firefox.desktop"));
+        set_system_item(&mut cfg, SystemShortcut::Expo, true);
+        assert!(has_system_item(&cfg, SystemShortcut::Expo));
+        set_system_item(&mut cfg, SystemShortcut::Expo, false);
+        assert!(!has_system_item(&cfg, SystemShortcut::Expo));
     }
 
     #[test]

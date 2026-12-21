@@ -134,33 +134,68 @@ window.iskele-window {
 }
 
 .iskele-toggle-blue {
-    background-color: rgba(10, 132, 255, 0.28);
-    border-color: rgba(10, 132, 255, 0.72);
-    color: #66b2ff;
+    background-color: rgba(10, 132, 255, 0.22);
+    border-color: rgba(10, 132, 255, 0.78);
+    color: #0a84ff;
 }
 
 .iskele-toggle-amber {
-    background-color: rgba(255, 159, 10, 0.26);
-    border-color: rgba(255, 159, 10, 0.70);
-    color: #ffb340;
+    background-color: rgba(217, 119, 6, 0.20);
+    border-color: rgba(217, 119, 6, 0.76);
+    color: #d97706;
 }
 
 .iskele-toggle-green {
-    background-color: rgba(48, 209, 88, 0.24);
-    border-color: rgba(48, 209, 88, 0.65);
-    color: #4cd964;
+    background-color: rgba(22, 163, 74, 0.20);
+    border-color: rgba(22, 163, 74, 0.76);
+    color: #16a34a;
 }
 
 .iskele-toggle-purple {
-    background-color: rgba(191, 90, 242, 0.24);
-    border-color: rgba(191, 90, 242, 0.65);
-    color: #d084ff;
+    background-color: rgba(147, 51, 234, 0.20);
+    border-color: rgba(147, 51, 234, 0.74);
+    color: #9333ea;
 }
 
 .iskele-toggle-red {
-    background-color: rgba(255, 69, 58, 0.26);
-    border-color: rgba(255, 69, 58, 0.72);
-    color: #ff6961;
+    background-color: rgba(220, 38, 38, 0.22);
+    border-color: rgba(220, 38, 38, 0.78);
+    color: #dc2626;
+}
+
+.iskele-menu-seg {
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    background-color: alpha(@iskele_text_primary, 0.08);
+    border: 1px solid alpha(@iskele_text_primary, 0.12);
+    color: @iskele_text_primary;
+    box-shadow: none;
+}
+
+.iskele-menu-seg:hover {
+    background-color: alpha(@iskele_accent, 0.18);
+}
+
+.iskele-menu-seg-active {
+    background-color: alpha(@iskele_accent, 0.28);
+    border-color: @iskele_accent;
+    color: @iskele_text_primary;
+}
+
+.iskele-swatch-btn {
+    border-radius: 999px;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 2px;
+    background: transparent;
+    border: 2px solid transparent;
+    box-shadow: none;
+}
+
+.iskele-swatch-btn-active {
+    border-color: @iskele_accent;
 }
 
 .iskele-art-badge {

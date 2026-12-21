@@ -6,10 +6,12 @@ use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use iskele_core::{
-    DesktopApp, DesktopRepository, DockShell, FolderStackViewMode, MediaPlaybackStatus, RecentFile,
-    ScreenshotMode, TrashService, WidgetAction, WidgetId, WidgetSnapshot, WindowId, WindowInfo,
+    DesktopApp, DesktopRepository, DockShell, FolderStackViewMode, GlassMode, HideMode,
+    MediaPlaybackStatus, RecentFile, ScreenshotMode, ThemeProvider, TrashService, WidgetAction,
+    WidgetId, WidgetSnapshot, WindowId, WindowInfo,
 };
 use iskele_desktop::{FreedesktopTrash, StackOptions, StackSort, list_folder};
+use iskele_theme::DefaultThemeProvider;
 use iskele_x11::X11Shell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -169,6 +171,7 @@ pub struct AppMenuCallbacks {
     pub on_toggle_pin: Box<dyn Fn(&str)>,
     pub on_move_left: Box<dyn Fn(&str)>,
     pub on_move_right: Box<dyn Fn(&str)>,
+    pub on_open_settings: Option<Rc<dyn Fn()>>,
 }
 
 /// Shows an app's Jump List (`[Desktop Action]`, recent files, windows, and pin/reorder controls).
@@ -320,6 +323,17 @@ pub fn show_app_jump_list(
             move_row.append(&right_btn);
             inner.append(&move_row);
         }
+    }
+
+    if let Some(on_settings) = callbacks.on_open_settings {
+        inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        let settings_btn = iconic_menu_row("preferences-system-symbolic", "Dock Settings…");
+        let pop_s = pop.clone();
+        settings_btn.connect_clicked(move |_| {
+            pop_s.popdown();
+            on_settings();
+        });
+        inner.append(&settings_btn);
     }
 
     pop.popup();
@@ -474,6 +488,29 @@ pub fn show_widget_flyout<S: std::hash::BuildHasher>(
     snapshots: &HashMap<WidgetId, WidgetSnapshot, S>,
     worker: &Rc<WidgetWorker>,
 ) {
+    show_widget_flyout_with_actions(
+        anchor,
+        pointing_to,
+        position,
+        widget_id,
+        snapshots,
+        worker,
+        None,
+        None,
+    );
+}
+
+/// Shows a widget's interactive flyout popover with optional Settings / Setup shortcuts.
+pub fn show_widget_flyout_with_actions<S: std::hash::BuildHasher>(
+    anchor: &impl IsA<gtk4::Widget>,
+    pointing_to: Option<gdk::Rectangle>,
+    position: gtk4::PositionType,
+    widget_id: WidgetId,
+    snapshots: &HashMap<WidgetId, WidgetSnapshot, S>,
+    worker: &Rc<WidgetWorker>,
+    on_open_settings: Option<Rc<dyn Fn()>>,
+    on_open_setup: Option<Rc<dyn Fn()>>,
+) {
     let (pop, inner) = styled_popover(anchor, pointing_to, position);
     inner.set_width_request(270);
 
@@ -488,7 +525,14 @@ pub fn show_widget_flyout<S: std::hash::BuildHasher>(
         WidgetId::Media => build_media_flyout(&inner, snapshots.get(&WidgetId::Media), worker),
         WidgetId::Audio => build_audio_flyout(&inner, snapshots.get(&WidgetId::Audio), worker),
         WidgetId::QuickSettings | WidgetId::Battery | WidgetId::BluetoothBattery => {
-            build_quick_settings_flyout(&inner, snapshots, worker);
+            build_quick_settings_flyout(
+                &inner,
+                snapshots,
+                worker,
+                &pop,
+                on_open_settings,
+                on_open_setup,
+            );
         }
         WidgetId::SystemStats | WidgetId::NetSpeed | WidgetId::Storage => {
             build_telemetry_flyout(&inner, snapshots);
@@ -522,48 +566,183 @@ pub fn show_widget_flyout<S: std::hash::BuildHasher>(
     pop.popup();
 }
 
-/// Shows the dock background context menu (Setup Wizard, Settings, Refresh Apps, Restore Panel, Quit).
+/// Current state and live callbacks for the rich dock background context menu.
+pub struct DockMenuContext {
+    pub glass_mode: GlassMode,
+    pub theme_id: String,
+    pub hide_mode: HideMode,
+    pub on_set_glass_mode: Rc<dyn Fn(GlassMode)>,
+    pub on_set_theme: Rc<dyn Fn(String)>,
+    pub on_set_hide_mode: Rc<dyn Fn(HideMode)>,
+    pub on_setup: Rc<dyn Fn()>,
+    pub on_settings: Rc<dyn Fn()>,
+    pub on_refresh_apps: Rc<dyn Fn()>,
+    pub on_quit: Rc<dyn Fn()>,
+}
+
+/// Shows the rich CoolDock-style dock context menu with 1-click surface/theme/hide controls.
 pub fn show_dock_context_menu(
     anchor: &impl IsA<gtk4::Widget>,
     pointing_to: Option<gdk::Rectangle>,
     position: gtk4::PositionType,
-    on_setup: Rc<dyn Fn()>,
-    on_settings: Rc<dyn Fn()>,
-    on_refresh_apps: Rc<dyn Fn()>,
-    on_quit: Rc<dyn Fn()>,
+    ctx: &DockMenuContext,
 ) {
     let (pop, inner) = styled_popover(anchor, pointing_to, position);
-    add_title(&inner, "İskele Dock");
+    inner.set_width_request(276);
 
-    let setup_btn = gtk4::Button::with_label("Setup Wizard…");
-    setup_btn.add_css_class("flat");
-    let pop_w = pop.clone();
-    setup_btn.connect_clicked(move |_| {
-        pop_w.popdown();
-        on_setup();
+    let header_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let title = gtk4::Label::builder()
+        .label("İskele Dock")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    title.add_css_class("iskele-flyout-title");
+    header_row.append(&title);
+
+    let quick_settings_btn = gtk4::Button::with_label("Settings");
+    quick_settings_btn.add_css_class("iskele-menu-seg");
+    let pop_hs = pop.clone();
+    let on_hs = Rc::clone(&ctx.on_settings);
+    quick_settings_btn.connect_clicked(move |_| {
+        pop_hs.popdown();
+        on_hs();
     });
-    inner.append(&setup_btn);
+    header_row.append(&quick_settings_btn);
+    inner.append(&header_row);
 
-    let settings_btn = gtk4::Button::with_label("Dock Settings…");
-    settings_btn.add_css_class("flat");
+    // 1-click Surface Style row
+    add_muted(&inner, "Surface Style");
+    let surface_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .homogeneous(true)
+        .build();
+    for (mode, label) in [
+        (GlassMode::Glass, "Glass"),
+        (GlassMode::SemiMatte, "Semi-Matte"),
+        (GlassMode::Matte, "Matte"),
+    ] {
+        let btn = gtk4::Button::with_label(label);
+        btn.add_css_class("iskele-menu-seg");
+        if ctx.glass_mode == mode {
+            btn.add_css_class("iskele-menu-seg-active");
+        }
+        let pop_m = pop.clone();
+        let cb = Rc::clone(&ctx.on_set_glass_mode);
+        btn.connect_clicked(move |_| {
+            cb(mode);
+            pop_m.popdown();
+        });
+        surface_row.append(&btn);
+    }
+    inner.append(&surface_row);
+
+    // 1-click Theme swatch row
+    add_muted(&inner, "Color Theme");
+    let theme_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .halign(gtk4::Align::Start)
+        .build();
+    for theme in DefaultThemeProvider.builtin_themes() {
+        let btn = gtk4::Button::new();
+        btn.add_css_class("iskele-swatch-btn");
+        if ctx.theme_id == theme.id {
+            btn.add_css_class("iskele-swatch-btn-active");
+        }
+        btn.set_tooltip_text(Some(&theme.name));
+        let bg_hex = theme.palette.dock_bg.clone();
+        let accent_hex = theme.palette.accent.clone();
+        let dot = gtk4::DrawingArea::builder()
+            .content_width(18)
+            .content_height(18)
+            .build();
+        dot.set_draw_func(move |_da, cr, w, h| {
+            let cx = f64::from(w) * 0.5;
+            let cy = f64::from(h) * 0.5;
+            let (r, g, b) = parse_hex_rgb(&bg_hex).unwrap_or((0.1, 0.12, 0.16));
+            cr.new_path();
+            cr.set_source_rgb(r, g, b);
+            cr.arc(cx, cy, 8.0, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+            let (ar, ag, ab) = parse_hex_rgb(&accent_hex).unwrap_or((0.3, 0.64, 1.0));
+            cr.new_path();
+            cr.set_source_rgb(ar, ag, ab);
+            cr.arc(cx + 2.5, cy + 2.5, 3.5, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
+        });
+        btn.set_child(Some(&dot));
+        let tid = theme.id.clone();
+        let pop_t = pop.clone();
+        let cb = Rc::clone(&ctx.on_set_theme);
+        btn.connect_clicked(move |_| {
+            cb(tid.clone());
+            pop_t.popdown();
+        });
+        theme_row.append(&btn);
+    }
+    inner.append(&theme_row);
+
+    // 1-click Visibility row
+    add_muted(&inner, "Visibility");
+    let hide_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .homogeneous(true)
+        .build();
+    for (mode, label) in [
+        (HideMode::IntelliHide, "IntelliHide"),
+        (HideMode::AutoHide, "Auto Hide"),
+        (HideMode::AlwaysVisible, "Always"),
+    ] {
+        let btn = gtk4::Button::with_label(label);
+        btn.add_css_class("iskele-menu-seg");
+        if ctx.hide_mode == mode {
+            btn.add_css_class("iskele-menu-seg-active");
+        }
+        let pop_h = pop.clone();
+        let cb = Rc::clone(&ctx.on_set_hide_mode);
+        btn.connect_clicked(move |_| {
+            cb(mode);
+            pop_h.popdown();
+        });
+        hide_row.append(&btn);
+    }
+    inner.append(&hide_row);
+
+    inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+    let settings_btn = iconic_menu_row("preferences-system-symbolic", "All Dock Settings…");
     let pop_s = pop.clone();
+    let on_settings = Rc::clone(&ctx.on_settings);
     settings_btn.connect_clicked(move |_| {
         pop_s.popdown();
         on_settings();
     });
     inner.append(&settings_btn);
 
-    let refresh_btn = gtk4::Button::with_label("Refresh Applications");
-    refresh_btn.add_css_class("flat");
+    let setup_btn = iconic_menu_row("starred-symbolic", "Setup Wizard…");
+    let pop_w = pop.clone();
+    let on_setup = Rc::clone(&ctx.on_setup);
+    setup_btn.connect_clicked(move |_| {
+        pop_w.popdown();
+        on_setup();
+    });
+    inner.append(&setup_btn);
+
+    let refresh_btn = iconic_menu_row("view-refresh-symbolic", "Refresh Applications");
     let pop_r = pop.clone();
+    let on_refresh = Rc::clone(&ctx.on_refresh_apps);
     refresh_btn.connect_clicked(move |_| {
         pop_r.popdown();
-        on_refresh_apps();
+        on_refresh();
     });
     inner.append(&refresh_btn);
 
-    let restore_btn = gtk4::Button::with_label("Restore Cinnamon Panel");
-    restore_btn.add_css_class("flat");
+    let restore_btn = iconic_menu_row("view-restore-symbolic", "Restore Cinnamon Panel");
     let pop_p = pop.clone();
     restore_btn.connect_clicked(move |_| {
         let _ = iskele_x11::restore_cinnamon_panel();
@@ -573,9 +752,10 @@ pub fn show_dock_context_menu(
 
     inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-    let quit_btn = gtk4::Button::with_label("Quit İskele");
+    let quit_btn = iconic_menu_row("application-exit-symbolic", "Quit İskele");
     quit_btn.add_css_class("destructive-action");
     let pop_q = pop.clone();
+    let on_quit = Rc::clone(&ctx.on_quit);
     quit_btn.connect_clicked(move |_| {
         pop_q.popdown();
         on_quit();
@@ -583,6 +763,36 @@ pub fn show_dock_context_menu(
     inner.append(&quit_btn);
 
     pop.popup();
+}
+
+fn iconic_menu_row(icon_name: &str, label: &str) -> gtk4::Button {
+    let btn = gtk4::Button::new();
+    btn.add_css_class("flat");
+    let row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let img = gtk4::Image::from_icon_name(icon_name);
+    let lbl = gtk4::Label::builder().label(label).xalign(0.0).build();
+    row.append(&img);
+    row.append(&lbl);
+    btn.set_child(Some(&row));
+    btn
+}
+
+fn parse_hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
+    let h = hex.trim().strip_prefix('#')?;
+    if h.len() < 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+    Some((
+        f64::from(r) / 255.0,
+        f64::from(g) / 255.0,
+        f64::from(b) / 255.0,
+    ))
 }
 
 fn add_title(box_: &gtk4::Box, text: &str) {
@@ -805,6 +1015,9 @@ fn build_quick_settings_flyout<S: std::hash::BuildHasher>(
     inner: &gtk4::Box,
     snapshots: &HashMap<WidgetId, WidgetSnapshot, S>,
     worker: &Rc<WidgetWorker>,
+    pop: &gtk4::Popover,
+    on_open_settings: Option<Rc<dyn Fn()>>,
+    on_open_setup: Option<Rc<dyn Fn()>>,
 ) {
     add_title(inner, "Quick Settings");
     if let Some(WidgetSnapshot::QuickSettings(qs)) = snapshots.get(&WidgetId::QuickSettings) {
@@ -873,6 +1086,34 @@ fn build_quick_settings_flyout<S: std::hash::BuildHasher>(
                 .map_or_else(|| "—".to_owned(), |p| format!("{p}%"));
             add_muted(inner, &format!("BT {} : {pct}", dev.name));
         }
+    }
+
+    if on_open_settings.is_some() || on_open_setup.is_some() {
+        inner.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        let foot = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(6)
+            .homogeneous(true)
+            .build();
+        if let Some(on_s) = on_open_settings {
+            let btn = iconic_menu_row("preferences-system-symbolic", "Dock Settings…");
+            let p = pop.clone();
+            btn.connect_clicked(move |_| {
+                p.popdown();
+                on_s();
+            });
+            foot.append(&btn);
+        }
+        if let Some(on_w) = on_open_setup {
+            let btn = iconic_menu_row("starred-symbolic", "Setup…");
+            let p = pop.clone();
+            btn.connect_clicked(move |_| {
+                p.popdown();
+                on_w();
+            });
+            foot.append(&btn);
+        }
+        inner.append(&foot);
     }
 }
 

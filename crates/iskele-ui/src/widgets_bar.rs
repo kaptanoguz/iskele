@@ -1,6 +1,6 @@
 //! CoolDock-style modular widget cards rendered inside the dock and compact chips for the top strip.
 
-use crate::flyouts::show_widget_flyout;
+use crate::flyouts::show_widget_flyout_with_actions;
 use crate::widget_worker::WidgetWorker;
 use gtk4::cairo;
 use gtk4::gdk;
@@ -10,7 +10,7 @@ use iskele_core::{
     BatteryStatus, FocusPhase, MediaPlaybackStatus, ScreenshotMode, WidgetAction, WidgetId,
     WidgetPlacement, WidgetSnapshot,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -154,12 +154,17 @@ struct BatteryRender {
     charging: bool,
 }
 
+type OptionalActionSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
 /// Interactive container holding CoolDock-style modular cards (or compact chips for the top strip).
 pub struct WidgetsBar {
     container: gtk4::Box,
     orientation: gtk4::Orientation,
     flyout_position: gtk4::PositionType,
     strip_mode: bool,
+    is_dark: Rc<Cell<bool>>,
+    on_open_settings: OptionalActionSlot,
+    on_open_setup: OptionalActionSlot,
     history: Rc<RefCell<TelemetryHistory>>,
     cards: Vec<CardHandle>,
 }
@@ -183,6 +188,9 @@ impl WidgetsBar {
             orientation,
             flyout_position,
             strip_mode: false,
+            is_dark: Rc::new(Cell::new(true)),
+            on_open_settings: Rc::new(RefCell::new(None)),
+            on_open_setup: Rc::new(RefCell::new(None)),
             history: Rc::new(RefCell::new(TelemetryHistory::default())),
             cards: Vec::new(),
         };
@@ -207,11 +215,45 @@ impl WidgetsBar {
             orientation: gtk4::Orientation::Horizontal,
             flyout_position,
             strip_mode: true,
+            is_dark: Rc::new(Cell::new(true)),
+            on_open_settings: Rc::new(RefCell::new(None)),
+            on_open_setup: Rc::new(RefCell::new(None)),
             history: Rc::new(RefCell::new(TelemetryHistory::default())),
             cards: Vec::new(),
         };
         bar.set_placements(placements, worker);
         bar
+    }
+
+    /// Sets optional callbacks wired into QuickSettings flyout footer buttons.
+    pub fn set_shell_actions(
+        &self,
+        on_open_settings: Option<Rc<dyn Fn()>>,
+        on_open_setup: Option<Rc<dyn Fn()>>,
+    ) {
+        *self.on_open_settings.borrow_mut() = on_open_settings;
+        *self.on_open_setup.borrow_mut() = on_open_setup;
+    }
+
+    /// Updates theme polarity for Cairo-rendered gauges, sparklines, and dot-matrix grids.
+    pub fn set_dark_mode(&self, is_dark: bool) {
+        if self.is_dark.get() != is_dark {
+            self.is_dark.set(is_dark);
+            for card in &self.cards {
+                match card {
+                    CardHandle::SystemStats { area, .. }
+                    | CardHandle::NetSpeed { area, .. }
+                    | CardHandle::Battery { area, .. }
+                    | CardHandle::Storage { area, .. }
+                    | CardHandle::DayProgress { area, .. }
+                    | CardHandle::MediaFull {
+                        progress_area: area,
+                        ..
+                    } => area.queue_draw(),
+                    _ => {}
+                }
+            }
+        }
     }
 
     pub fn widget(&self) -> &gtk4::Box {
@@ -627,22 +669,27 @@ impl WidgetsBar {
         worker: &Rc<WidgetWorker>,
     ) -> (gtk4::Widget, CardHandle) {
         let pos = self.flyout_position;
+        let is_dark = Rc::clone(&self.is_dark);
+        let on_s = Rc::clone(&self.on_open_settings);
+        let on_w = Rc::clone(&self.on_open_setup);
         match placement.id {
             WidgetId::Clock => build_clock_card(placement.compact, pos, worker),
             WidgetId::Weather => build_weather_card(placement.compact, pos, worker),
-            WidgetId::SystemStats => build_system_stats_card(placement.compact, pos, worker),
-            WidgetId::NetSpeed => build_net_speed_card(pos, worker),
-            WidgetId::Battery => build_battery_card(pos, worker),
-            WidgetId::Storage => build_storage_card(pos, worker),
-            WidgetId::DayProgress => build_day_progress_card(pos, worker),
+            WidgetId::SystemStats => {
+                build_system_stats_card(placement.compact, pos, worker, is_dark)
+            }
+            WidgetId::NetSpeed => build_net_speed_card(pos, worker, is_dark),
+            WidgetId::Battery => build_battery_card(pos, worker, is_dark),
+            WidgetId::Storage => build_storage_card(pos, worker, is_dark),
+            WidgetId::DayProgress => build_day_progress_card(pos, worker, is_dark),
             WidgetId::Media => {
                 if placement.compact {
                     build_media_compact_card(pos, worker)
                 } else {
-                    build_media_full_card(pos, worker)
+                    build_media_full_card(pos, worker, is_dark)
                 }
             }
-            WidgetId::QuickSettings => build_quick_settings_card(pos, worker),
+            WidgetId::QuickSettings => build_quick_settings_card(pos, worker, on_s, on_w),
             WidgetId::Screenshot => build_screenshot_card(worker),
             WidgetId::Focus => build_focus_card(pos, worker),
             WidgetId::Stopwatch => build_stopwatch_card(pos, worker),
@@ -710,7 +757,31 @@ fn wire_flyout(
     let w = Rc::clone(worker);
     btn.connect_clicked(move |b| {
         let snaps = w.snapshot_map();
-        show_widget_flyout(b, None, pos, wid, &snaps, &w);
+        show_widget_flyout_with_actions(b, None, pos, wid, &snaps, &w, None, None);
+    });
+}
+
+fn wire_flyout_with_actions(
+    btn: &gtk4::Button,
+    wid: WidgetId,
+    pos: gtk4::PositionType,
+    worker: &Rc<WidgetWorker>,
+    on_open_settings: OptionalActionSlot,
+    on_open_setup: OptionalActionSlot,
+) {
+    let w = Rc::clone(worker);
+    btn.connect_clicked(move |b| {
+        let snaps = w.snapshot_map();
+        show_widget_flyout_with_actions(
+            b,
+            None,
+            pos,
+            wid,
+            &snaps,
+            &w,
+            on_open_settings.borrow().clone(),
+            on_open_setup.borrow().clone(),
+        );
     });
 }
 
@@ -833,6 +904,7 @@ fn build_system_stats_card(
     compact: bool,
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    is_dark: Rc<Cell<bool>>,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("CPU & RAM Telemetry"));
@@ -846,6 +918,7 @@ fn build_system_stats_card(
     let st_draw = Rc::clone(&state);
     area.set_draw_func(move |_da, cr, w, h| {
         let st = st_draw.borrow();
+        let dark = is_dark.get();
         let wf = f64::from(w);
         let hf = f64::from(h);
         if compact {
@@ -863,6 +936,7 @@ fn build_system_stats_card(
                 cpu_col,
                 &format!("{:.0}", st.cpu_pct),
                 "CPU",
+                dark,
             );
             draw_ring_gauge(
                 cr,
@@ -873,6 +947,7 @@ fn build_system_stats_card(
                 (0.04, 0.52, 1.0),
                 &format!("{:.0}", st.ram_pct),
                 "RAM",
+                dark,
             );
         } else {
             let spark_w = (wf - 34.0).max(36.0);
@@ -883,9 +958,10 @@ fn build_system_stats_card(
                 spark_w,
                 hf,
                 &st.history,
-                (0.22, 0.74, 0.97),
+                (0.04, 0.52, 1.0),
                 "CPU",
                 &format!("{:.0}%", st.cpu_pct),
+                dark,
             );
             draw_ring_gauge(
                 cr,
@@ -896,6 +972,7 @@ fn build_system_stats_card(
                 (0.04, 0.52, 1.0),
                 &format!("{:.0}", st.ram_pct),
                 "RAM",
+                dark,
             );
         }
     });
@@ -908,6 +985,7 @@ fn build_system_stats_card(
 fn build_net_speed_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    is_dark: Rc<Cell<bool>>,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("Network Speed"));
@@ -922,6 +1000,7 @@ fn build_net_speed_card(
         let st = st_draw.borrow();
         let wf = f64::from(w);
         let hf = f64::from(h);
+        let _ = is_dark.get();
         draw_net_sparkline(cr, wf, hf, &st.rx_hist, &st.tx_hist, st.rx_bps, st.tx_bps);
     });
 
@@ -933,6 +1012,7 @@ fn build_net_speed_card(
 fn build_battery_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    is_dark: Rc<Cell<bool>>,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("Battery Status"));
@@ -965,6 +1045,7 @@ fn build_battery_card(
             color,
             &center_text,
             sub,
+            is_dark.get(),
         );
     });
 
@@ -976,6 +1057,7 @@ fn build_battery_card(
 fn build_storage_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    is_dark: Rc<Cell<bool>>,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("Disk Usage"));
@@ -994,9 +1076,10 @@ fn build_storage_card(
             f64::from(h) * 0.5,
             13.5,
             pct / 100.0,
-            (0.39, 0.82, 1.0),
+            (0.04, 0.52, 1.0),
             &format!("{pct:.0}"),
             "DSK",
+            is_dark.get(),
         );
     });
 
@@ -1008,6 +1091,7 @@ fn build_storage_card(
 fn build_day_progress_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    is_dark: Rc<Cell<bool>>,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("Day Progress"));
@@ -1020,7 +1104,7 @@ fn build_day_progress_card(
     let st_draw = Rc::clone(&state);
     area.set_draw_func(move |_da, cr, w, h| {
         let ratio = *st_draw.borrow();
-        draw_dot_matrix(cr, f64::from(w), f64::from(h), ratio);
+        draw_dot_matrix(cr, f64::from(w), f64::from(h), ratio, is_dark.get());
     });
 
     btn.set_child(Some(&area));
@@ -1031,6 +1115,7 @@ fn build_day_progress_card(
 fn build_media_full_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    is_dark: Rc<Cell<bool>>,
 ) -> (gtk4::Widget, CardHandle) {
     let card = make_card_box(5);
 
@@ -1102,11 +1187,15 @@ fn build_media_full_card(
         let ratio = f64::from(*pr_draw.borrow()).clamp(0.0, 1.0);
         let wf = f64::from(w);
         let hf = f64::from(h);
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
+        if is_dark.get() {
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.18);
+        } else {
+            cr.set_source_rgba(0.10, 0.14, 0.22, 0.18);
+        }
         cr.rectangle(0.0, 0.0, wf, hf);
         let _ = cr.fill();
         if ratio > 0.0 {
-            cr.set_source_rgba(0.30, 0.65, 1.0, 0.95);
+            cr.set_source_rgba(0.08, 0.52, 1.0, 0.95);
             cr.rectangle(0.0, 0.0, wf * ratio, hf);
             let _ = cr.fill();
         }
@@ -1196,6 +1285,8 @@ fn build_media_compact_card(
 fn build_quick_settings_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    on_open_settings: OptionalActionSlot,
+    on_open_setup: OptionalActionSlot,
 ) -> (gtk4::Widget, CardHandle) {
     let card = make_card_box(5);
 
@@ -1216,7 +1307,14 @@ fn build_quick_settings_card(
     dnd_btn.connect_clicked(move |_| {
         w_dnd.dispatch(WidgetId::QuickSettings, WidgetAction::ToggleDnd);
     });
-    wire_flyout(&more_btn, WidgetId::QuickSettings, pos, worker);
+    wire_flyout_with_actions(
+        &more_btn,
+        WidgetId::QuickSettings,
+        pos,
+        worker,
+        on_open_settings,
+        on_open_setup,
+    );
 
     card.append(&wifi_btn);
     card.append(&bt_btn);
@@ -1488,13 +1586,18 @@ fn draw_ring_gauge(
     rgb: (f64, f64, f64),
     value_text: &str,
     sub_label: &str,
+    is_dark: bool,
 ) {
     let clamped = f64::from(ratio.clamp(0.0, 1.0));
     let start = -std::f64::consts::FRAC_PI_2;
 
     cr.set_line_width(2.6);
     cr.set_line_cap(cairo::LineCap::Round);
-    cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
+    if is_dark {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.16);
+    } else {
+        cr.set_source_rgba(0.10, 0.14, 0.22, 0.16);
+    }
     cr.new_path();
     cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
     let _ = cr.stroke();
@@ -1515,14 +1618,22 @@ fn draw_ring_gauge(
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(8.8);
     if let Ok(ext) = cr.text_extents(value_text) {
-        cr.set_source_rgba(0.97, 0.98, 1.0, 0.96);
+        if is_dark {
+            cr.set_source_rgba(0.97, 0.98, 1.0, 0.96);
+        } else {
+            cr.set_source_rgba(0.10, 0.13, 0.19, 0.94);
+        }
         cr.move_to(cx - ext.width() * 0.5 - ext.x_bearing(), cy + 1.5);
         let _ = cr.show_text(value_text);
     }
 
     cr.set_font_size(5.0);
     if let Ok(ext) = cr.text_extents(sub_label) {
-        cr.set_source_rgba(0.85, 0.90, 0.96, 0.65);
+        if is_dark {
+            cr.set_source_rgba(0.85, 0.90, 0.96, 0.72);
+        } else {
+            cr.set_source_rgba(0.25, 0.31, 0.40, 0.82);
+        }
         cr.move_to(cx - ext.width() * 0.5 - ext.x_bearing(), cy + 7.5);
         let _ = cr.show_text(sub_label);
     }
@@ -1539,15 +1650,24 @@ fn draw_sparkline_area(
     rgb: (f64, f64, f64),
     label: &str,
     value_text: &str,
+    is_dark: bool,
 ) {
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(8.5);
-    cr.set_source_rgba(0.85, 0.90, 0.96, 0.72);
+    if is_dark {
+        cr.set_source_rgba(0.85, 0.90, 0.96, 0.72);
+    } else {
+        cr.set_source_rgba(0.25, 0.31, 0.40, 0.82);
+    }
     cr.move_to(x + 1.0, y + 9.0);
     let _ = cr.show_text(label);
 
     if let Ok(ext) = cr.text_extents(value_text) {
-        cr.set_source_rgba(0.98, 0.99, 1.0, 0.96);
+        if is_dark {
+            cr.set_source_rgba(0.98, 0.99, 1.0, 0.96);
+        } else {
+            cr.set_source_rgba(0.10, 0.13, 0.19, 0.94);
+        }
         cr.move_to(x + w - ext.width() - ext.x_bearing() - 1.0, y + 9.0);
         let _ = cr.show_text(value_text);
     }
@@ -1657,7 +1777,7 @@ fn draw_net_sparkline(
     }
 }
 
-fn draw_dot_matrix(cr: &cairo::Context, w: f64, h: f64, ratio: f32) {
+fn draw_dot_matrix(cr: &cairo::Context, w: f64, h: f64, ratio: f32, is_dark: bool) {
     let cols = 10_usize;
     let rows = 3_usize;
     let total = cols * rows;
@@ -1676,9 +1796,15 @@ fn draw_dot_matrix(cr: &cairo::Context, w: f64, h: f64, ratio: f32) {
             let cx = start_x + c as f64 * step_x;
             let cy = start_y + r as f64 * step_y;
             if idx < filled {
-                cr.set_source_rgba(0.95, 0.97, 1.0, 0.95);
+                if is_dark {
+                    cr.set_source_rgba(0.95, 0.97, 1.0, 0.95);
+                } else {
+                    cr.set_source_rgba(0.11, 0.15, 0.24, 0.90);
+                }
+            } else if is_dark {
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.22);
             } else {
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.20);
+                cr.set_source_rgba(0.11, 0.15, 0.24, 0.20);
             }
             cr.new_path();
             cr.arc(cx, cy, dot_r, 0.0, std::f64::consts::TAU);
@@ -1689,11 +1815,19 @@ fn draw_dot_matrix(cr: &cairo::Context, w: f64, h: f64, ratio: f32) {
     let pct_str = format!("{:.0}%", ratio.clamp(0.0, 1.0) * 100.0);
     cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
     cr.set_font_size(7.5);
-    cr.set_source_rgba(0.85, 0.90, 0.96, 0.72);
+    if is_dark {
+        cr.set_source_rgba(0.85, 0.90, 0.96, 0.72);
+    } else {
+        cr.set_source_rgba(0.25, 0.31, 0.40, 0.82);
+    }
     cr.move_to(1.0, h - 1.5);
     let _ = cr.show_text("Day");
     if let Ok(ext) = cr.text_extents(&pct_str) {
-        cr.set_source_rgba(0.98, 0.99, 1.0, 0.95);
+        if is_dark {
+            cr.set_source_rgba(0.98, 0.99, 1.0, 0.96);
+        } else {
+            cr.set_source_rgba(0.10, 0.13, 0.19, 0.94);
+        }
         cr.move_to(w - ext.width() - ext.x_bearing() - 1.0, h - 1.5);
         let _ = cr.show_text(&pct_str);
     }

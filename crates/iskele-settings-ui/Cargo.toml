@@ -8,8 +8,10 @@ repository.workspace = true
 description = "Standalone GTK4 settings window for iskele"
 
 [dependencies]
+dirs.workspace = true
 gtk4.workspace = true
 iskele-core.workspace = true
+iskele-desktop.workspace = true
 iskele-theme.workspace = true
 
 [dev-dependencies]
