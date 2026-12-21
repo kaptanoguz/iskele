@@ -351,6 +351,15 @@ where
                 let now = self.clock.unix_secs();
                 self.refresh(now)
             }
+            WidgetAction::SetWeatherCity(name) => {
+                let next_query = WeatherQuery::City { name }.normalized()?;
+                self.query = next_query;
+                self.cache = None;
+                self.disk_loaded = false;
+                self.ensure_disk_loaded();
+                let now = self.clock.unix_secs();
+                self.refresh(now)
+            }
             other => Err(IskeleError::Widget(format!(
                 "weather widget does not handle action {other:?}"
             ))),
@@ -1327,5 +1336,61 @@ mod tests {
         assert!(cache_is_fresh(&snapshot, EPOCH + 10, 900));
         assert!(!cache_is_fresh(&snapshot, EPOCH - 1, 900));
         assert!(!cache_is_fresh(&snapshot, EPOCH, 0));
+    }
+
+    #[test]
+    fn set_weather_city_action_switches_location_and_fetches_forecast() {
+        let fetcher = SharedFixtures::online();
+        let mut provider = widget(
+            coords(Some("Istanbul")),
+            fetcher.clone(),
+            ManualClock::new(EPOCH),
+        );
+        let initial = weather(provider.poll_snapshot().expect("initial poll"));
+        assert_eq!(initial.location, "Istanbul");
+
+        fetcher.set_geocode(Ok(r#"{
+            "results": [{
+                "name": "Yalova",
+                "country": "Türkiye",
+                "latitude": 40.6549,
+                "longitude": 29.2842
+            }]
+        }"#
+        .to_owned()));
+        fetcher.set_forecast(Ok(FORECAST_CLEAR.to_owned()));
+
+        provider
+            .handle_action(WidgetAction::SetWeatherCity("  Yalova  ".to_owned()))
+            .expect("switch city");
+
+        let updated = weather(provider.poll_snapshot().expect("updated poll"));
+        assert_eq!(updated.location, "Yalova, Türkiye");
+        assert_eq!(updated.summary, "Mainly clear");
+        assert!(
+            fetcher
+                .calls()
+                .iter()
+                .any(|u| u.starts_with(GEOCODING_ENDPOINT) && u.contains("name=Yalova"))
+        );
+        match provider.query() {
+            WeatherQuery::City { name } => assert_eq!(name, "Yalova"),
+            WeatherQuery::Coordinates { .. } => panic!("expected city query after SetWeatherCity"),
+        }
+    }
+
+    #[test]
+    fn set_weather_city_rejects_blank_name() {
+        let fetcher = SharedFixtures::online();
+        let mut provider = widget(
+            coords(Some("Istanbul")),
+            fetcher.clone(),
+            ManualClock::new(EPOCH),
+        );
+        let err = provider
+            .handle_action(WidgetAction::SetWeatherCity("   ".to_owned()))
+            .expect_err("blank city");
+        assert!(err.to_string().contains("empty"));
+        assert!(matches!(provider.query(), WeatherQuery::Coordinates { .. }));
     }
 }

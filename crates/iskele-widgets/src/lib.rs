@@ -81,13 +81,25 @@ impl WidgetRegistry {
 
     /// Builds a registry pre-populated with all 17 non-AI system widget providers.
     pub fn with_system_defaults() -> Result<Self> {
+        Self::with_weather_city(None)
+    }
+
+    /// Builds a registry pre-populated with all 17 non-AI system widget providers,
+    /// optionally overriding the Weather widget's city query.
+    pub fn with_weather_city(city: Option<&str>) -> Result<Self> {
         let mut registry = Self::new();
-        let default_weather = WeatherQuery::Coordinates {
-            latitude: 41.0082,
-            longitude: 28.9784,
-            label: Some("Istanbul".to_owned()),
+        let trimmed = city.map(str::trim).filter(|s| !s.is_empty());
+        let weather_query = match trimmed {
+            Some(name) if !name.eq_ignore_ascii_case("istanbul") => WeatherQuery::City {
+                name: name.to_owned(),
+            },
+            _ => WeatherQuery::Coordinates {
+                latitude: 41.0082,
+                longitude: 28.9784,
+                label: Some("Istanbul".to_owned()),
+            },
         };
-        registry.register_all_system_widgets(default_weather)?;
+        registry.register_all_system_widgets(weather_query)?;
         Ok(registry)
     }
 

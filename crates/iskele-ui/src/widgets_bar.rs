@@ -1,6 +1,6 @@
 //! CoolDock-style modular widget cards rendered inside the dock and compact chips for the top strip.
 
-use crate::flyouts::show_widget_flyout_with_actions;
+use crate::flyouts::{WidgetFlyoutContext, show_widget_flyout_with_context};
 use crate::widget_worker::WidgetWorker;
 use gtk4::cairo;
 use gtk4::gdk;
@@ -155,6 +155,31 @@ struct BatteryRender {
 }
 
 type OptionalActionSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+type OptionalCitySlot = Rc<RefCell<Option<Rc<dyn Fn(String)>>>>;
+
+#[derive(Clone)]
+struct FlyoutEnv {
+    is_dark: Rc<Cell<bool>>,
+    history: Rc<RefCell<TelemetryHistory>>,
+    on_open_settings: OptionalActionSlot,
+    on_open_setup: OptionalActionSlot,
+    on_set_weather_city: OptionalCitySlot,
+}
+
+impl FlyoutEnv {
+    fn snapshot_context(&self) -> WidgetFlyoutContext {
+        let hist = self.history.borrow();
+        WidgetFlyoutContext {
+            is_dark: self.is_dark.get(),
+            cpu_history: hist.cpu.iter().copied().collect(),
+            rx_history: hist.rx.iter().copied().collect(),
+            tx_history: hist.tx.iter().copied().collect(),
+            on_open_settings: self.on_open_settings.borrow().clone(),
+            on_open_setup: self.on_open_setup.borrow().clone(),
+            on_set_weather_city: self.on_set_weather_city.borrow().clone(),
+        }
+    }
+}
 
 /// Interactive container holding CoolDock-style modular cards (or compact chips for the top strip).
 pub struct WidgetsBar {
@@ -165,6 +190,7 @@ pub struct WidgetsBar {
     is_dark: Rc<Cell<bool>>,
     on_open_settings: OptionalActionSlot,
     on_open_setup: OptionalActionSlot,
+    on_set_weather_city: OptionalCitySlot,
     history: Rc<RefCell<TelemetryHistory>>,
     cards: Vec<CardHandle>,
 }
@@ -191,6 +217,7 @@ impl WidgetsBar {
             is_dark: Rc::new(Cell::new(true)),
             on_open_settings: Rc::new(RefCell::new(None)),
             on_open_setup: Rc::new(RefCell::new(None)),
+            on_set_weather_city: Rc::new(RefCell::new(None)),
             history: Rc::new(RefCell::new(TelemetryHistory::default())),
             cards: Vec::new(),
         };
@@ -218,6 +245,7 @@ impl WidgetsBar {
             is_dark: Rc::new(Cell::new(true)),
             on_open_settings: Rc::new(RefCell::new(None)),
             on_open_setup: Rc::new(RefCell::new(None)),
+            on_set_weather_city: Rc::new(RefCell::new(None)),
             history: Rc::new(RefCell::new(TelemetryHistory::default())),
             cards: Vec::new(),
         };
@@ -233,6 +261,21 @@ impl WidgetsBar {
     ) {
         *self.on_open_settings.borrow_mut() = on_open_settings;
         *self.on_open_setup.borrow_mut() = on_open_setup;
+    }
+
+    /// Sets an optional callback wired into the Weather flyout city selector.
+    pub fn set_weather_city_handler(&self, on_set_weather_city: Option<Rc<dyn Fn(String)>>) {
+        *self.on_set_weather_city.borrow_mut() = on_set_weather_city;
+    }
+
+    fn flyout_env(&self) -> FlyoutEnv {
+        FlyoutEnv {
+            is_dark: Rc::clone(&self.is_dark),
+            history: Rc::clone(&self.history),
+            on_open_settings: Rc::clone(&self.on_open_settings),
+            on_open_setup: Rc::clone(&self.on_open_setup),
+            on_set_weather_city: Rc::clone(&self.on_set_weather_city),
+        }
     }
 
     /// Updates theme polarity for Cairo-rendered gauges, sparklines, and dot-matrix grids.
@@ -652,7 +695,13 @@ impl WidgetsBar {
         row.append(&label);
         btn.set_child(Some(&row));
 
-        wire_flyout(&btn, placement.id, self.flyout_position, worker);
+        wire_flyout(
+            &btn,
+            placement.id,
+            self.flyout_position,
+            worker,
+            self.flyout_env(),
+        );
         (
             btn.upcast(),
             CardHandle::Chip {
@@ -670,34 +719,33 @@ impl WidgetsBar {
     ) -> (gtk4::Widget, CardHandle) {
         let pos = self.flyout_position;
         let is_dark = Rc::clone(&self.is_dark);
-        let on_s = Rc::clone(&self.on_open_settings);
-        let on_w = Rc::clone(&self.on_open_setup);
+        let env = self.flyout_env();
         match placement.id {
-            WidgetId::Clock => build_clock_card(placement.compact, pos, worker),
-            WidgetId::Weather => build_weather_card(placement.compact, pos, worker),
+            WidgetId::Clock => build_clock_card(placement.compact, pos, worker, env),
+            WidgetId::Weather => build_weather_card(placement.compact, pos, worker, env),
             WidgetId::SystemStats => {
-                build_system_stats_card(placement.compact, pos, worker, is_dark)
+                build_system_stats_card(placement.compact, pos, worker, is_dark, env)
             }
-            WidgetId::NetSpeed => build_net_speed_card(pos, worker, is_dark),
-            WidgetId::Battery => build_battery_card(pos, worker, is_dark),
-            WidgetId::Storage => build_storage_card(pos, worker, is_dark),
-            WidgetId::DayProgress => build_day_progress_card(pos, worker, is_dark),
+            WidgetId::NetSpeed => build_net_speed_card(pos, worker, is_dark, env),
+            WidgetId::Battery => build_battery_card(pos, worker, is_dark, env),
+            WidgetId::Storage => build_storage_card(pos, worker, is_dark, env),
+            WidgetId::DayProgress => build_day_progress_card(pos, worker, is_dark, env),
             WidgetId::Media => {
                 if placement.compact {
-                    build_media_compact_card(pos, worker)
+                    build_media_compact_card(pos, worker, env)
                 } else {
-                    build_media_full_card(pos, worker, is_dark)
+                    build_media_full_card(pos, worker, is_dark, env)
                 }
             }
-            WidgetId::QuickSettings => build_quick_settings_card(pos, worker, on_s, on_w),
+            WidgetId::QuickSettings => build_quick_settings_card(pos, worker, env),
             WidgetId::Screenshot => build_screenshot_card(worker),
-            WidgetId::Focus => build_focus_card(pos, worker),
-            WidgetId::Stopwatch => build_stopwatch_card(pos, worker),
-            WidgetId::Countdown => build_countdown_card(pos, worker),
-            WidgetId::Audio => build_audio_card(pos, worker),
+            WidgetId::Focus => build_focus_card(pos, worker, env),
+            WidgetId::Stopwatch => build_stopwatch_card(pos, worker, env),
+            WidgetId::Countdown => build_countdown_card(pos, worker, env),
+            WidgetId::Audio => build_audio_card(pos, worker, env),
             WidgetId::KeyboardLayout => build_keyboard_card(worker),
-            WidgetId::BluetoothBattery => build_bt_battery_card(pos, worker),
-            WidgetId::Tray => build_tray_card(pos, worker),
+            WidgetId::BluetoothBattery => build_bt_battery_card(pos, worker, env),
+            WidgetId::Tray => build_tray_card(pos, worker, env),
         }
     }
 }
@@ -753,35 +801,13 @@ fn wire_flyout(
     wid: WidgetId,
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    env: FlyoutEnv,
 ) {
     let w = Rc::clone(worker);
     btn.connect_clicked(move |b| {
         let snaps = w.snapshot_map();
-        show_widget_flyout_with_actions(b, None, pos, wid, &snaps, &w, None, None);
-    });
-}
-
-fn wire_flyout_with_actions(
-    btn: &gtk4::Button,
-    wid: WidgetId,
-    pos: gtk4::PositionType,
-    worker: &Rc<WidgetWorker>,
-    on_open_settings: OptionalActionSlot,
-    on_open_setup: OptionalActionSlot,
-) {
-    let w = Rc::clone(worker);
-    btn.connect_clicked(move |b| {
-        let snaps = w.snapshot_map();
-        show_widget_flyout_with_actions(
-            b,
-            None,
-            pos,
-            wid,
-            &snaps,
-            &w,
-            on_open_settings.borrow().clone(),
-            on_open_setup.borrow().clone(),
-        );
+        let ctx = env.snapshot_context();
+        show_widget_flyout_with_context(b, None, pos, wid, &snaps, &w, &ctx);
     });
 }
 
@@ -814,6 +840,7 @@ fn build_clock_card(
     compact: bool,
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("Clock & Calendar"));
@@ -839,7 +866,7 @@ fn build_clock_card(
     };
 
     btn.set_child(Some(&col));
-    wire_flyout(&btn, WidgetId::Clock, pos, worker);
+    wire_flyout(&btn, WidgetId::Clock, pos, worker, env);
     (
         btn.upcast(),
         CardHandle::Clock {
@@ -854,6 +881,7 @@ fn build_weather_card(
     compact: bool,
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("Weather Forecast"));
@@ -888,7 +916,7 @@ fn build_weather_card(
 
     row.append(&col);
     btn.set_child(Some(&row));
-    wire_flyout(&btn, WidgetId::Weather, pos, worker);
+    wire_flyout(&btn, WidgetId::Weather, pos, worker, env);
     (
         btn.upcast(),
         CardHandle::Weather {
@@ -905,9 +933,10 @@ fn build_system_stats_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
     is_dark: Rc<Cell<bool>>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
-    btn.set_tooltip_text(Some("CPU & RAM Telemetry"));
+    btn.set_tooltip_text(Some("System & Telemetry (CPU, RAM, Network, Disk)"));
     let state = Rc::new(RefCell::new(SystemStatsRender::default()));
     let width = if compact { 62 } else { 98 };
     let area = gtk4::DrawingArea::builder()
@@ -978,7 +1007,7 @@ fn build_system_stats_card(
     });
 
     btn.set_child(Some(&area));
-    wire_flyout(&btn, WidgetId::SystemStats, pos, worker);
+    wire_flyout(&btn, WidgetId::SystemStats, pos, worker, env);
     (btn.upcast(), CardHandle::SystemStats { state, area })
 }
 
@@ -986,6 +1015,7 @@ fn build_net_speed_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
     is_dark: Rc<Cell<bool>>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("Network Speed"));
@@ -1005,7 +1035,7 @@ fn build_net_speed_card(
     });
 
     btn.set_child(Some(&area));
-    wire_flyout(&btn, WidgetId::NetSpeed, pos, worker);
+    wire_flyout(&btn, WidgetId::NetSpeed, pos, worker, env);
     (btn.upcast(), CardHandle::NetSpeed { state, area })
 }
 
@@ -1013,6 +1043,7 @@ fn build_battery_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
     is_dark: Rc<Cell<bool>>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("Battery Status"));
@@ -1050,7 +1081,7 @@ fn build_battery_card(
     });
 
     btn.set_child(Some(&area));
-    wire_flyout(&btn, WidgetId::Battery, pos, worker);
+    wire_flyout(&btn, WidgetId::Battery, pos, worker, env);
     (btn.upcast(), CardHandle::Battery { state, area })
 }
 
@@ -1058,6 +1089,7 @@ fn build_storage_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
     is_dark: Rc<Cell<bool>>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("Disk Usage"));
@@ -1084,7 +1116,7 @@ fn build_storage_card(
     });
 
     btn.set_child(Some(&area));
-    wire_flyout(&btn, WidgetId::Storage, pos, worker);
+    wire_flyout(&btn, WidgetId::Storage, pos, worker, env);
     (btn.upcast(), CardHandle::Storage { state, area })
 }
 
@@ -1092,9 +1124,10 @@ fn build_day_progress_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
     is_dark: Rc<Cell<bool>>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
-    btn.set_tooltip_text(Some("Day Progress"));
+    btn.set_tooltip_text(Some("Day & Year Progress — elapsed portion of today"));
     let state = Rc::new(RefCell::new(0.5_f32));
     let area = gtk4::DrawingArea::builder()
         .content_width(64)
@@ -1108,7 +1141,7 @@ fn build_day_progress_card(
     });
 
     btn.set_child(Some(&area));
-    wire_flyout(&btn, WidgetId::DayProgress, pos, worker);
+    wire_flyout(&btn, WidgetId::DayProgress, pos, worker, env);
     (btn.upcast(), CardHandle::DayProgress { state, area })
 }
 
@@ -1116,6 +1149,7 @@ fn build_media_full_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
     is_dark: Rc<Cell<bool>>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let card = make_card_box(5);
 
@@ -1206,7 +1240,7 @@ fn build_media_full_card(
     text_col.append(&progress_area);
     info_row.append(&text_col);
     info_btn.set_child(Some(&info_row));
-    wire_flyout(&info_btn, WidgetId::Media, pos, worker);
+    wire_flyout(&info_btn, WidgetId::Media, pos, worker, env);
     card.append(&info_btn);
 
     let prev_btn = make_pill_icon_btn("media-skip-backward-symbolic", "Previous track");
@@ -1244,6 +1278,7 @@ fn build_media_full_card(
 fn build_media_compact_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let card = make_card_box(6);
     let info_btn = gtk4::Button::new();
@@ -1263,7 +1298,7 @@ fn build_media_compact_card(
     row.append(&wave_box);
     row.append(&title_lbl);
     info_btn.set_child(Some(&row));
-    wire_flyout(&info_btn, WidgetId::Media, pos, worker);
+    wire_flyout(&info_btn, WidgetId::Media, pos, worker, env);
 
     let play_btn = make_pill_icon_btn("media-playback-start-symbolic", "Play / Pause");
     let w_play = Rc::clone(worker);
@@ -1285,8 +1320,7 @@ fn build_media_compact_card(
 fn build_quick_settings_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
-    on_open_settings: OptionalActionSlot,
-    on_open_setup: OptionalActionSlot,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let card = make_card_box(5);
 
@@ -1307,14 +1341,7 @@ fn build_quick_settings_card(
     dnd_btn.connect_clicked(move |_| {
         w_dnd.dispatch(WidgetId::QuickSettings, WidgetAction::ToggleDnd);
     });
-    wire_flyout_with_actions(
-        &more_btn,
-        WidgetId::QuickSettings,
-        pos,
-        worker,
-        on_open_settings,
-        on_open_setup,
-    );
+    wire_flyout(&more_btn, WidgetId::QuickSettings, pos, worker, env);
 
     card.append(&wifi_btn);
     card.append(&bt_btn);
@@ -1374,6 +1401,7 @@ fn build_screenshot_card(worker: &Rc<WidgetWorker>) -> (gtk4::Widget, CardHandle
 fn build_focus_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let card = make_card_box(7);
     let info_btn = gtk4::Button::new();
@@ -1392,7 +1420,7 @@ fn build_focus_card(
     col.append(&phase_lbl);
     col.append(&time_lbl);
     info_btn.set_child(Some(&col));
-    wire_flyout(&info_btn, WidgetId::Focus, pos, worker);
+    wire_flyout(&info_btn, WidgetId::Focus, pos, worker, env);
 
     let toggle_btn = make_pill_icon_btn("media-playback-start-symbolic", "Start / Stop Focus");
     toggle_btn.add_css_class("iskele-toggle-green");
@@ -1424,6 +1452,7 @@ fn build_focus_card(
 fn build_stopwatch_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let card = make_card_box(5);
     let info_btn = gtk4::Button::new();
@@ -1431,7 +1460,7 @@ fn build_stopwatch_card(
     let time_lbl = gtk4::Label::new(Some("00:00.0"));
     time_lbl.add_css_class("iskele-wcard-mono");
     info_btn.set_child(Some(&time_lbl));
-    wire_flyout(&info_btn, WidgetId::Stopwatch, pos, worker);
+    wire_flyout(&info_btn, WidgetId::Stopwatch, pos, worker, env);
 
     let reset_btn = make_pill_icon_btn("view-refresh-symbolic", "Reset Stopwatch");
     let toggle_btn = make_pill_icon_btn("media-playback-start-symbolic", "Start / Pause Stopwatch");
@@ -1461,6 +1490,7 @@ fn build_stopwatch_card(
 fn build_countdown_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let card = make_card_box(5);
     let info_btn = gtk4::Button::new();
@@ -1468,7 +1498,7 @@ fn build_countdown_card(
     let time_lbl = gtk4::Label::new(Some("05:00"));
     time_lbl.add_css_class("iskele-wcard-mono");
     info_btn.set_child(Some(&time_lbl));
-    wire_flyout(&info_btn, WidgetId::Countdown, pos, worker);
+    wire_flyout(&info_btn, WidgetId::Countdown, pos, worker, env);
 
     let reset_btn = make_pill_icon_btn("view-refresh-symbolic", "Reset Countdown");
     let toggle_btn = make_pill_icon_btn("media-playback-start-symbolic", "Start / Pause Countdown");
@@ -1506,6 +1536,7 @@ fn build_countdown_card(
 fn build_audio_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("Audio Volume & Output"));
@@ -1520,7 +1551,7 @@ fn build_audio_card(
     row.append(&icon_img);
     row.append(&pct_lbl);
     btn.set_child(Some(&row));
-    wire_flyout(&btn, WidgetId::Audio, pos, worker);
+    wire_flyout(&btn, WidgetId::Audio, pos, worker, env);
     (btn.upcast(), CardHandle::Audio { icon_img, pct_lbl })
 }
 
@@ -1540,6 +1571,7 @@ fn build_keyboard_card(worker: &Rc<WidgetWorker>) -> (gtk4::Widget, CardHandle) 
 fn build_bt_battery_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("Bluetooth Devices"));
@@ -1553,13 +1585,14 @@ fn build_bt_battery_card(
     text_lbl.add_css_class("iskele-wcard-title");
     row.append(&text_lbl);
     btn.set_child(Some(&row));
-    wire_flyout(&btn, WidgetId::BluetoothBattery, pos, worker);
+    wire_flyout(&btn, WidgetId::BluetoothBattery, pos, worker, env);
     (btn.upcast(), CardHandle::BluetoothBattery { text_lbl })
 }
 
 fn build_tray_card(
     pos: gtk4::PositionType,
     worker: &Rc<WidgetWorker>,
+    env: FlyoutEnv,
 ) -> (gtk4::Widget, CardHandle) {
     let btn = make_card_button();
     btn.set_tooltip_text(Some("System Tray"));
@@ -1573,7 +1606,7 @@ fn build_tray_card(
     text_lbl.add_css_class("iskele-wcard-title");
     row.append(&text_lbl);
     btn.set_child(Some(&row));
-    wire_flyout(&btn, WidgetId::Tray, pos, worker);
+    wire_flyout(&btn, WidgetId::Tray, pos, worker, env);
     (btn.upcast(), CardHandle::Tray { text_lbl })
 }
 

@@ -21,7 +21,7 @@ use iskele_core::{
     DesktopApp, DesktopRepository, DockLayoutOutput, DockPosition, DockShell, FolderStackViewMode,
     GlassMode, HideMode, IconResolver, IconSlotInput, IskeleConfig, MagnificationConfig,
     MagnificationEngine, MonitorInfo, MultiMonitorMode, PinnedItem, Rect, SpringState,
-    TrashService, WindowId, WindowInfo, WindowTracker,
+    TrashService, WidgetAction, WidgetId, WindowId, WindowInfo, WindowTracker,
 };
 use iskele_desktop::{FreedesktopIconResolver, FreedesktopTrash, LocalDesktopRepository};
 use iskele_physics::{
@@ -243,7 +243,9 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
     }
 
     let theme_runtime = ThemeRuntime::install(&initial_config.appearance);
-    let worker = Rc::new(WidgetWorker::start());
+    let worker = Rc::new(WidgetWorker::start_with_weather_city(Some(
+        initial_config.weather_city.clone(),
+    )));
     let primary_monitor = select_target_monitor(initial_config, &monitors, &windows, &shell)
         .unwrap_or_else(fallback_monitor);
     let system_icon_theme = read_cinnamon_icon_theme();
@@ -368,6 +370,24 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
                 open_setup_wizard(&app_w, &dw_w, &da_w, &st_w, &wb_w, &ab_w);
             })),
         );
+
+        let dw_c = dock_window.clone();
+        let da_c = drawing_area.clone();
+        let st_c = Rc::clone(&state);
+        let wb_c = Rc::clone(&widgets_bar);
+        let ab_c = anchor_box.clone();
+        widgets_bar
+            .borrow()
+            .set_weather_city_handler(Some(Rc::new(move |city: String| {
+                let trimmed = city.trim();
+                if trimmed.is_empty() {
+                    return;
+                }
+                let mut updated = st_c.borrow().config.clone();
+                trimmed.clone_into(&mut updated.weather_city);
+                let _ = save_config(&default_config_path(), &updated);
+                apply_updated_config(&updated, &st_c, &dw_c, &da_c, &wb_c, &ab_c);
+            })));
     }
 
     // Allow right-clicking anywhere on the widget bar to open the rich Dock Context Menu.
@@ -2295,6 +2315,8 @@ fn apply_updated_config(
     ab: &gtk4::Box,
 ) {
     let mut s = st_rc.borrow_mut();
+    let prev_city = s.config.weather_city.trim().to_owned();
+    let next_city = updated.weather_city.trim().to_owned();
     s.config = updated.clone();
     s.theme_runtime.apply(&updated.appearance);
     let is_dark = s.theme_runtime.theme().is_dark;
@@ -2302,6 +2324,9 @@ fn apply_updated_config(
     s.wallpaper_cache.invalidate();
     s.leave_grace_started = None;
     let worker = Rc::clone(&s.worker);
+    if prev_city != next_city && !next_city.is_empty() {
+        worker.dispatch(WidgetId::Weather, WidgetAction::SetWeatherCity(next_city));
+    }
     {
         let mut bar = wb_rc.borrow_mut();
         bar.set_dark_mode(is_dark);

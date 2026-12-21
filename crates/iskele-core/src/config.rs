@@ -292,8 +292,15 @@ pub struct IskeleConfig {
     pub cinnamon: CinnamonIntegrationConfig,
     pub pinned_items: Vec<PinnedItem>,
     pub dock_widgets: Vec<WidgetPlacement>,
+    /// Preferred city name for the Weather widget (geocoded via Open-Meteo).
+    #[serde(default = "default_weather_city")]
+    pub weather_city: String,
     /// Whether the user has completed or skipped the first-launch setup wizard.
     pub onboarding_completed: bool,
+}
+
+fn default_weather_city() -> String {
+    "Istanbul".to_owned()
 }
 
 impl Default for IskeleConfig {
@@ -341,6 +348,7 @@ impl Default for IskeleConfig {
                     settings: serde_json::Value::Object(serde_json::Map::new()),
                 },
             ],
+            weather_city: default_weather_city(),
             onboarding_completed: false,
         }
     }

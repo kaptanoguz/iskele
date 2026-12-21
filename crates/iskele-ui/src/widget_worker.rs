@@ -43,6 +43,11 @@ pub struct WidgetWorker {
 impl WidgetWorker {
     /// Spawns the background widget polling thread using [`WidgetRegistry::with_system_defaults`].
     pub fn start() -> Self {
+        Self::start_with_weather_city(None)
+    }
+
+    /// Spawns the background widget polling thread with an optional Weather widget city override.
+    pub fn start_with_weather_city(city: Option<String>) -> Self {
         let snapshots = Arc::new(Mutex::new(HashMap::new()));
         let (action_tx, action_rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -52,7 +57,7 @@ impl WidgetWorker {
 
         let join = thread::Builder::new()
             .name("iskele-widgets".to_owned())
-            .spawn(move || run_worker(&snap_clone, &action_rx, &stop_clone))
+            .spawn(move || run_worker(city.as_deref(), &snap_clone, &action_rx, &stop_clone))
             .ok();
 
         Self {
@@ -86,11 +91,12 @@ impl Drop for WidgetWorker {
 }
 
 fn run_worker(
+    weather_city: Option<&str>,
     snapshots: &Arc<Mutex<HashMap<WidgetId, WidgetSnapshot>>>,
     action_rx: &Receiver<(WidgetId, WidgetAction)>,
     stop: &AtomicBool,
 ) {
-    let mut registry = match WidgetRegistry::with_system_defaults() {
+    let mut registry = match WidgetRegistry::with_weather_city(weather_city) {
         Ok(reg) => reg,
         Err(err) => {
             warn!("failed to initialize widget registry: {err}");

@@ -294,6 +294,7 @@ pub enum WidgetAction {
     CaptureScreenshot(ScreenshotMode),
     TrayActivate { service: String, x: i32, y: i32 },
     RefreshWeather,
+    SetWeatherCity(String),
 }
 
 /// Backend provider interface implemented by each widget module in `iskele-widgets`.

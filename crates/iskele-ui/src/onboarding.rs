@@ -916,7 +916,7 @@ fn build_step_widgets(sel: &Rc<RefCell<WizardSelection>>) -> gtk4::Box {
                 (
                     WidgetId::DayProgress,
                     "Day Progress",
-                    "CoolDock 3×10 dot-matrix progress grid",
+                    "3×10 dots showing elapsed % of today & year",
                 ),
                 (
                     WidgetId::Focus,

@@ -258,6 +258,49 @@ popover.iskele-popover > contents {
     box-shadow: none;
     padding: 0;
 }
+
+.iskele-dash-card {
+    background-color: @iskele_card_bg;
+    border: 1px solid @iskele_card_border;
+    border-radius: 12px;
+    padding: 10px 12px;
+}
+
+.iskele-dash-heading {
+    font-weight: 700;
+    font-size: 11px;
+    color: @iskele_text_secondary;
+}
+
+.iskele-dash-big {
+    font-weight: 800;
+    font-size: 22px;
+    color: @iskele_text_primary;
+}
+
+.iskele-dash-metric {
+    font-weight: 700;
+    font-size: 12px;
+    color: @iskele_text_primary;
+}
+
+.iskele-dash-badge {
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+    background-color: alpha(@iskele_accent, 0.18);
+    color: @iskele_accent;
+}
+
+.iskele-flyout entry {
+    background-color: @iskele_card_bg;
+    color: @iskele_text_primary;
+    border: 1px solid @iskele_card_border;
+    border-radius: 8px;
+    min-height: 28px;
+    padding: 2px 8px;
+}
 ";
 
 /// Holds the active [`gtk4::CssProvider`] and resolved [`ThemeDefinition`].

@@ -108,3 +108,18 @@ fn glass_mode_serde_and_legacy_aliases() {
         toml::from_str("onboarding_completed = true\n").expect("onboarding flag");
     assert!(onboarded.onboarding_completed);
 }
+
+#[test]
+fn weather_city_defaults_and_roundtrips() {
+    let legacy: IskeleConfig = toml::from_str("hide_for_fullscreen = true\n").expect("legacy");
+    assert_eq!(legacy.weather_city, "Istanbul");
+
+    let cfg = IskeleConfig {
+        weather_city: "Yalova".to_owned(),
+        ..IskeleConfig::default()
+    };
+    let encoded = toml::to_string(&cfg).expect("serialize");
+    assert!(encoded.contains("weather_city = \"Yalova\""));
+    let decoded: IskeleConfig = toml::from_str(&encoded).expect("deserialize");
+    assert_eq!(decoded.weather_city, "Yalova");
+}

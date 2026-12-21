@@ -30,8 +30,9 @@ use crate::model::{
     add_zone_widget, appearance_summary, apply_widget_preset, choice_index, choice_labels,
     has_system_item, icon_pack_text, move_item, number_spec, number_value, prepare_config,
     preview_css, remove_pinned_item, remove_zone_widget, sections, set_choice, set_icon_pack,
-    set_number, set_system_item, set_toggle, theme_catalog, toggle_value, use_sidebar,
-    widget_description, widget_icon_name, widget_label, widgets_not_in_zone,
+    set_number, set_system_item, set_toggle, set_weather_city, theme_catalog, toggle_value,
+    use_sidebar, weather_city_text, widget_description, widget_icon_name, widget_label,
+    widgets_not_in_zone,
 };
 
 const CHROME_CSS: &str = "
@@ -549,29 +550,80 @@ fn add_text_row(
     state: &Rc<RefCell<Session>>,
     deps: &Rc<Dependents>,
 ) {
-    let entry = gtk4::Entry::new();
-    entry.set_text(&icon_pack_text(&state.borrow().config));
-    entry.set_placeholder_text(Some("System theme"));
-    entry.set_width_request(220);
-    entry.set_tooltip_text(Some(control.title));
-    entry.add_css_class(&field_class(FieldId::IconPack));
-    let state = Rc::clone(state);
-    let deps = Rc::clone(deps);
-    entry.connect_changed(move |entry| {
-        let trimmed = entry.text().trim().to_owned();
-        let changed = {
-            let current = state.borrow().config.appearance.icon_pack.clone();
-            match &current {
-                Some(value) => value != &trimmed,
-                None => !trimmed.is_empty(),
-            }
-        };
-        if !changed {
-            return;
+    match control.field {
+        FieldId::IconPack => {
+            let entry = gtk4::Entry::new();
+            entry.set_text(&icon_pack_text(&state.borrow().config));
+            entry.set_placeholder_text(Some("System theme"));
+            entry.set_width_request(220);
+            entry.set_tooltip_text(Some(control.title));
+            entry.add_css_class(&field_class(FieldId::IconPack));
+            let state = Rc::clone(state);
+            let deps = Rc::clone(deps);
+            entry.connect_changed(move |entry| {
+                let trimmed = entry.text().trim().to_owned();
+                let changed = {
+                    let current = state.borrow().config.appearance.icon_pack.clone();
+                    match &current {
+                        Some(value) => value != &trimmed,
+                        None => !trimmed.is_empty(),
+                    }
+                };
+                if !changed {
+                    return;
+                }
+                commit(&state, &deps, |config| set_icon_pack(config, &trimmed));
+            });
+            card.append(&preference_row(control.title, control.subtitle, &entry));
         }
-        commit(&state, &deps, |config| set_icon_pack(config, &trimmed));
-    });
-    card.append(&preference_row(control.title, control.subtitle, &entry));
+        FieldId::WeatherCity => {
+            let wrap = gtk4::Box::new(Orientation::Horizontal, 6);
+            wrap.set_valign(Align::Center);
+
+            let entry = gtk4::Entry::new();
+            entry.set_text(&weather_city_text(&state.borrow().config));
+            entry.set_placeholder_text(Some("e.g. Yalova, Istanbul"));
+            entry.set_width_request(185);
+            entry.set_tooltip_text(Some(control.title));
+            entry.add_css_class(&field_class(FieldId::WeatherCity));
+
+            let apply_btn = Button::with_label("Apply");
+            apply_btn.add_css_class("suggested-action");
+            apply_btn.set_valign(Align::Center);
+
+            let commit_city = {
+                let entry = entry.clone();
+                let state = Rc::clone(state);
+                let deps = Rc::clone(deps);
+                Rc::new(move || {
+                    let raw = entry.text().to_string();
+                    let next = if raw.trim().is_empty() {
+                        "Istanbul".to_owned()
+                    } else {
+                        raw.trim().to_owned()
+                    };
+                    if entry.text().as_str() != next {
+                        entry.set_text(&next);
+                    }
+                    let changed = state.borrow().config.weather_city != next;
+                    if !changed {
+                        return;
+                    }
+                    commit(&state, &deps, |config| set_weather_city(config, &next));
+                })
+            };
+
+            let on_click = Rc::clone(&commit_city);
+            apply_btn.connect_clicked(move |_| on_click());
+            let on_enter = Rc::clone(&commit_city);
+            entry.connect_activate(move |_| on_enter());
+
+            wrap.append(&entry);
+            wrap.append(&apply_btn);
+            card.append(&preference_row(control.title, control.subtitle, &wrap));
+        }
+        _ => {}
+    }
 }
 
 fn field_class(field: FieldId) -> String {
@@ -1175,6 +1227,7 @@ fn add_collection(
         | FieldId::Opacity
         | FieldId::BlurRadius
         | FieldId::IconPack
+        | FieldId::WeatherCity
         | FieldId::TopStripEnabled
         | FieldId::DynamicIsland
         | FieldId::TopStripHeight

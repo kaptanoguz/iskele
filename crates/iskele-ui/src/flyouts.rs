@@ -2,20 +2,25 @@
 
 use crate::launcher::{launch_desktop_action, launch_desktop_app, open_path_xdg, open_uri_xdg};
 use crate::widget_worker::WidgetWorker;
+use gtk4::cairo;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
+use iskele_core::widget::SystemStatsSnapshot;
 use iskele_core::{
-    DesktopApp, DesktopRepository, DockShell, FolderStackViewMode, GlassMode, HideMode,
-    MediaPlaybackStatus, RecentFile, ScreenshotMode, ThemeProvider, TrashService, WidgetAction,
+    BatterySnapshot, BatteryStatus, DesktopApp, DesktopRepository, DockShell, FocusPhase,
+    FolderStackViewMode, GlassMode, HideMode, MediaPlaybackStatus, NetSpeedSnapshot, RecentFile,
+    ScreenshotMode, StorageSnapshot, ThemeProvider, TrashService, WeatherSnapshot, WidgetAction,
     WidgetId, WidgetSnapshot, WindowId, WindowInfo,
 };
 use iskele_desktop::{FreedesktopTrash, StackOptions, StackSort, list_folder};
 use iskele_theme::DefaultThemeProvider;
 use iskele_x11::X11Shell;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 fn styled_popover(
     anchor: &impl IsA<gtk4::Widget>,
@@ -479,6 +484,32 @@ pub fn show_trash_popover(
     pop.popup();
 }
 
+/// Extra context and callbacks passed to interactive widget flyouts.
+#[derive(Clone)]
+pub struct WidgetFlyoutContext {
+    pub is_dark: bool,
+    pub cpu_history: Vec<f32>,
+    pub rx_history: Vec<u64>,
+    pub tx_history: Vec<u64>,
+    pub on_open_settings: Option<Rc<dyn Fn()>>,
+    pub on_open_setup: Option<Rc<dyn Fn()>>,
+    pub on_set_weather_city: Option<Rc<dyn Fn(String)>>,
+}
+
+impl Default for WidgetFlyoutContext {
+    fn default() -> Self {
+        Self {
+            is_dark: true,
+            cpu_history: Vec::new(),
+            rx_history: Vec::new(),
+            tx_history: Vec::new(),
+            on_open_settings: None,
+            on_open_setup: None,
+            on_set_weather_city: None,
+        }
+    }
+}
+
 /// Shows a widget's interactive flyout popover.
 pub fn show_widget_flyout<S: std::hash::BuildHasher>(
     anchor: &impl IsA<gtk4::Widget>,
@@ -488,15 +519,14 @@ pub fn show_widget_flyout<S: std::hash::BuildHasher>(
     snapshots: &HashMap<WidgetId, WidgetSnapshot, S>,
     worker: &Rc<WidgetWorker>,
 ) {
-    show_widget_flyout_with_actions(
+    show_widget_flyout_with_context(
         anchor,
         pointing_to,
         position,
         widget_id,
         snapshots,
         worker,
-        None,
-        None,
+        &WidgetFlyoutContext::default(),
     );
 }
 
@@ -511,16 +541,47 @@ pub fn show_widget_flyout_with_actions<S: std::hash::BuildHasher>(
     on_open_settings: Option<Rc<dyn Fn()>>,
     on_open_setup: Option<Rc<dyn Fn()>>,
 ) {
+    let ctx = WidgetFlyoutContext {
+        on_open_settings,
+        on_open_setup,
+        ..WidgetFlyoutContext::default()
+    };
+    show_widget_flyout_with_context(
+        anchor,
+        pointing_to,
+        position,
+        widget_id,
+        snapshots,
+        worker,
+        &ctx,
+    );
+}
+
+/// Shows a widget's interactive flyout popover with full theme polarity, history, and callbacks.
+pub fn show_widget_flyout_with_context<S: std::hash::BuildHasher>(
+    anchor: &impl IsA<gtk4::Widget>,
+    pointing_to: Option<gdk::Rectangle>,
+    position: gtk4::PositionType,
+    widget_id: WidgetId,
+    snapshots: &HashMap<WidgetId, WidgetSnapshot, S>,
+    worker: &Rc<WidgetWorker>,
+    ctx: &WidgetFlyoutContext,
+) {
     let (pop, inner) = styled_popover(anchor, pointing_to, position);
-    inner.set_width_request(270);
+    inner.set_width_request(280);
 
     match widget_id {
-        WidgetId::Clock
-        | WidgetId::DayProgress
-        | WidgetId::Stopwatch
-        | WidgetId::Countdown
-        | WidgetId::Focus => {
-            build_time_flyout(&inner, snapshots, worker);
+        WidgetId::Clock => {
+            inner.set_width_request(300);
+            build_clock_flyout(&inner, snapshots.get(&WidgetId::Clock));
+        }
+        WidgetId::DayProgress => {
+            inner.set_width_request(340);
+            build_day_progress_flyout(&inner, snapshots.get(&WidgetId::DayProgress), ctx.is_dark);
+        }
+        WidgetId::Stopwatch | WidgetId::Countdown | WidgetId::Focus => {
+            inner.set_width_request(300);
+            build_timers_flyout(&inner, widget_id, snapshots, worker);
         }
         WidgetId::Media => build_media_flyout(&inner, snapshots.get(&WidgetId::Media), worker),
         WidgetId::Audio => build_audio_flyout(&inner, snapshots.get(&WidgetId::Audio), worker),
@@ -530,15 +591,24 @@ pub fn show_widget_flyout_with_actions<S: std::hash::BuildHasher>(
                 snapshots,
                 worker,
                 &pop,
-                on_open_settings,
-                on_open_setup,
+                ctx.on_open_settings.clone(),
+                ctx.on_open_setup.clone(),
             );
         }
         WidgetId::SystemStats | WidgetId::NetSpeed | WidgetId::Storage => {
-            build_telemetry_flyout(&inner, snapshots);
+            inner.set_width_request(440);
+            inner.set_spacing(10);
+            build_telemetry_flyout(&inner, snapshots, worker, &pop, ctx);
         }
         WidgetId::Weather => {
-            build_weather_flyout(&inner, snapshots.get(&WidgetId::Weather), worker);
+            inner.set_width_request(350);
+            build_weather_flyout(
+                &inner,
+                snapshots.get(&WidgetId::Weather),
+                worker,
+                &pop,
+                ctx.on_set_weather_city.clone(),
+            );
         }
         WidgetId::Screenshot => {
             build_screenshot_flyout(&inner, snapshots.get(&WidgetId::Screenshot), worker, &pop);
@@ -811,111 +881,346 @@ fn add_muted(box_: &gtk4::Box, text: &str) {
     box_.append(&lbl);
 }
 
-fn build_time_flyout<S: std::hash::BuildHasher>(
-    inner: &gtk4::Box,
-    snapshots: &HashMap<WidgetId, WidgetSnapshot, S>,
-    worker: &Rc<WidgetWorker>,
-) {
-    if let Some(WidgetSnapshot::Clock(c)) = snapshots.get(&WidgetId::Clock) {
-        add_title(inner, &format!("{} — {}", c.formatted_time, c.weekday));
-        add_muted(inner, &c.formatted_date);
+fn dash_card(spacing: i32) -> gtk4::Box {
+    let card = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(spacing)
+        .build();
+    card.add_css_class("iskele-dash-card");
+    card
+}
+
+fn build_clock_flyout(inner: &gtk4::Box, snap: Option<&WidgetSnapshot>) {
+    let header_card = dash_card(2);
+    if let Some(WidgetSnapshot::Clock(c)) = snap {
+        let time_lbl = gtk4::Label::builder()
+            .label(&c.formatted_time)
+            .xalign(0.0)
+            .build();
+        time_lbl.add_css_class("iskele-dash-big");
+        header_card.append(&time_lbl);
+
+        let date_lbl = gtk4::Label::builder()
+            .label(format!("{} · {}", c.weekday, c.formatted_date))
+            .xalign(0.0)
+            .build();
+        date_lbl.add_css_class("iskele-flyout-muted");
+        header_card.append(&date_lbl);
     } else {
-        add_title(inner, "Clock & Timers");
+        add_title(&header_card, "Clock & Calendar");
     }
+    inner.append(&header_card);
 
     let cal = gtk4::Calendar::new();
     inner.append(&cal);
+}
 
-    if let Some(WidgetSnapshot::DayProgress(dp)) = snapshots.get(&WidgetId::DayProgress) {
-        let pct = (dp.day_progress_ratio * 100.0).round();
-        add_muted(
-            inner,
-            &format!(
-                "Day: {pct:.0}% ({} min left) · Year: {:.0}%",
-                dp.remaining_day_minutes,
-                dp.year_progress_ratio * 100.0
-            ),
+fn build_day_progress_flyout(inner: &gtk4::Box, snap: Option<&WidgetSnapshot>, is_dark: bool) {
+    add_title(inner, "Day & Year Progress");
+    add_muted(
+        inner,
+        "Shows how much of today (24h) and this year has elapsed.",
+    );
+
+    let (day_ratio, year_ratio, rem_mins) = match snap {
+        Some(WidgetSnapshot::DayProgress(dp)) => (
+            dp.day_progress_ratio.clamp(0.0, 1.0),
+            dp.year_progress_ratio.clamp(0.0, 1.0),
+            dp.remaining_day_minutes,
+        ),
+        _ => (0.0, 0.0, 0),
+    };
+
+    let card = dash_card(8);
+    let area = gtk4::DrawingArea::builder()
+        .content_width(312)
+        .content_height(132)
+        .build();
+    area.set_draw_func(move |_da, cr, w, h| {
+        draw_day_progress_panel(
+            cr,
+            f64::from(w),
+            f64::from(h),
+            day_ratio,
+            year_ratio,
+            rem_mins,
+            is_dark,
         );
-        let bar = gtk4::ProgressBar::new();
-        bar.set_fraction(f64::from(dp.day_progress_ratio.clamp(0.0, 1.0)));
-        inner.append(&bar);
+    });
+    card.append(&area);
+    inner.append(&card);
+}
+
+fn draw_day_progress_panel(
+    cr: &cairo::Context,
+    w: f64,
+    _h: f64,
+    day_ratio: f32,
+    year_ratio: f32,
+    rem_mins: u32,
+    is_dark: bool,
+) {
+    let text_primary = if is_dark {
+        (0.96, 0.97, 1.0, 0.95)
+    } else {
+        (0.10, 0.13, 0.19, 0.94)
+    };
+    let text_muted = if is_dark {
+        (0.75, 0.80, 0.88, 0.78)
+    } else {
+        (0.28, 0.34, 0.44, 0.85)
+    };
+    let track = if is_dark {
+        (1.0, 1.0, 1.0, 0.13)
+    } else {
+        (0.10, 0.14, 0.22, 0.12)
+    };
+
+    // Today section
+    let rem_h = rem_mins / 60;
+    let rem_m = rem_mins % 60;
+    let day_pct = f64::from(day_ratio) * 100.0;
+    let year_pct = f64::from(year_ratio) * 100.0;
+
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(11.0);
+    cr.set_source_rgba(text_muted.0, text_muted.1, text_muted.2, text_muted.3);
+    cr.move_to(2.0, 14.0);
+    let _ = cr.show_text("TODAY");
+    cr.new_path();
+
+    let day_pct_text = format!("{day_pct:.0}%");
+    if let Ok(ext) = cr.text_extents(&day_pct_text) {
+        cr.set_source_rgba(
+            text_primary.0,
+            text_primary.1,
+            text_primary.2,
+            text_primary.3,
+        );
+        cr.move_to(w - ext.width() - ext.x_bearing() - 2.0, 14.0);
+        let _ = cr.show_text(&day_pct_text);
+        cr.new_path();
     }
 
-    if let Some(WidgetSnapshot::Stopwatch(sw)) = snapshots.get(&WidgetId::Stopwatch) {
-        let secs = sw.elapsed_ms / 1000;
-        let tenths = (sw.elapsed_ms % 1000) / 100;
-        add_muted(
-            inner,
-            &format!("Stopwatch: {:02}:{:02}.{tenths}", secs / 60, secs % 60),
-        );
-        let row = gtk4::Box::builder().spacing(6).build();
-        let b1 = gtk4::Button::with_label(if sw.running { "Pause" } else { "Start" });
-        let w1 = Rc::clone(worker);
-        b1.connect_clicked(move |_| {
-            w1.dispatch(WidgetId::Stopwatch, WidgetAction::StopwatchStartPause);
-        });
-        let b2 = gtk4::Button::with_label("Lap");
-        let w2 = Rc::clone(worker);
-        b2.connect_clicked(move |_| w2.dispatch(WidgetId::Stopwatch, WidgetAction::StopwatchLap));
-        let b3 = gtk4::Button::with_label("Reset");
-        let w3 = Rc::clone(worker);
-        b3.connect_clicked(move |_| w3.dispatch(WidgetId::Stopwatch, WidgetAction::StopwatchReset));
-        row.append(&b1);
-        row.append(&b2);
-        row.append(&b3);
-        inner.append(&row);
-    }
+    draw_rounded_progress_bar(
+        cr,
+        2.0,
+        22.0,
+        w - 4.0,
+        10.0,
+        f64::from(day_ratio),
+        (0.04, 0.52, 1.0),
+        track,
+    );
 
-    if let Some(WidgetSnapshot::Countdown(cd)) = snapshots.get(&WidgetId::Countdown) {
-        add_muted(
-            inner,
-            &format!(
-                "Countdown: {:02}:{:02}",
-                cd.remaining_secs / 60,
-                cd.remaining_secs % 60
-            ),
-        );
-        let row = gtk4::Box::builder().spacing(6).build();
-        for (label, secs) in [("5m", 300_u64), ("15m", 900), ("25m", 1500)] {
-            let b = gtk4::Button::with_label(label);
-            let w = Rc::clone(worker);
-            b.connect_clicked(move |_| {
-                w.dispatch(WidgetId::Countdown, WidgetAction::CountdownStartSecs(secs));
-            });
-            row.append(&b);
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.set_font_size(10.5);
+    cr.set_source_rgba(text_muted.0, text_muted.1, text_muted.2, text_muted.3);
+    cr.move_to(2.0, 46.0);
+    let _ = cr.show_text(&format!("{rem_h}h {rem_m}m left today"));
+    cr.new_path();
+
+    // 3x10 dot matrix preview matching the dock widget
+    let cols = 10_usize;
+    let rows = 3_usize;
+    let total_dots = cols * rows;
+    let filled = ((day_ratio.clamp(0.0, 1.0) * total_dots as f32).round() as usize).min(total_dots);
+    let dot_r = 3.2;
+    let gap_x = (w - 4.0 - dot_r * 2.0) / (cols - 1) as f64;
+    let start_y = 58.0;
+    let gap_y = 10.0;
+    for r in 0..rows {
+        for c in 0..cols {
+            let idx = r * cols + c;
+            let cx = 2.0 + dot_r + c as f64 * gap_x;
+            let cy = start_y + r as f64 * gap_y;
+            cr.new_path();
+            if idx < filled {
+                cr.set_source_rgba(0.04, 0.52, 1.0, 0.96);
+            } else {
+                cr.set_source_rgba(track.0, track.1, track.2, track.3);
+            }
+            cr.arc(cx, cy, dot_r, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
         }
-        let reset = gtk4::Button::with_label("Reset");
-        let w = Rc::clone(worker);
-        reset.connect_clicked(move |_| {
-            w.dispatch(WidgetId::Countdown, WidgetAction::CountdownReset);
-        });
-        row.append(&reset);
-        inner.append(&row);
     }
 
-    if let Some(WidgetSnapshot::Focus(f)) = snapshots.get(&WidgetId::Focus) {
-        add_muted(
-            inner,
-            &format!(
-                "Focus ({:?}): {:02}:{:02} · Sessions: {}",
-                f.phase,
-                f.remaining_secs / 60,
-                f.remaining_secs % 60,
-                f.completed_sessions
-            ),
+    // Year section
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(11.0);
+    cr.set_source_rgba(text_muted.0, text_muted.1, text_muted.2, text_muted.3);
+    cr.move_to(2.0, 102.0);
+    let _ = cr.show_text("THIS YEAR");
+    cr.new_path();
+
+    let year_pct_text = format!("{year_pct:.1}%");
+    if let Ok(ext) = cr.text_extents(&year_pct_text) {
+        cr.set_source_rgba(
+            text_primary.0,
+            text_primary.1,
+            text_primary.2,
+            text_primary.3,
         );
-        let row = gtk4::Box::builder().spacing(6).build();
-        let start = gtk4::Button::with_label("Start 25m Focus");
-        let w1 = Rc::clone(worker);
-        start.connect_clicked(move |_| {
-            w1.dispatch(WidgetId::Focus, WidgetAction::FocusStartWorkSecs(1500));
-        });
-        let stop = gtk4::Button::with_label("Stop");
-        let w2 = Rc::clone(worker);
-        stop.connect_clicked(move |_| w2.dispatch(WidgetId::Focus, WidgetAction::FocusStop));
-        row.append(&start);
-        row.append(&stop);
-        inner.append(&row);
+        cr.move_to(w - ext.width() - ext.x_bearing() - 2.0, 102.0);
+        let _ = cr.show_text(&year_pct_text);
+        cr.new_path();
+    }
+
+    draw_rounded_progress_bar(
+        cr,
+        2.0,
+        110.0,
+        w - 4.0,
+        10.0,
+        f64::from(year_ratio),
+        (0.19, 0.82, 0.35),
+        track,
+    );
+}
+
+fn build_timers_flyout<S: std::hash::BuildHasher>(
+    inner: &gtk4::Box,
+    focus_id: WidgetId,
+    snapshots: &HashMap<WidgetId, WidgetSnapshot, S>,
+    worker: &Rc<WidgetWorker>,
+) {
+    let title = match focus_id {
+        WidgetId::Stopwatch => "Stopwatch",
+        WidgetId::Countdown => "Countdown",
+        _ => "Focus Timer",
+    };
+    add_title(inner, title);
+
+    let ordered = match focus_id {
+        WidgetId::Stopwatch => [WidgetId::Stopwatch, WidgetId::Countdown, WidgetId::Focus],
+        WidgetId::Countdown => [WidgetId::Countdown, WidgetId::Stopwatch, WidgetId::Focus],
+        _ => [WidgetId::Focus, WidgetId::Countdown, WidgetId::Stopwatch],
+    };
+
+    for id in ordered {
+        match id {
+            WidgetId::Stopwatch => {
+                if let Some(WidgetSnapshot::Stopwatch(sw)) = snapshots.get(&WidgetId::Stopwatch) {
+                    let card = dash_card(6);
+                    let secs = sw.elapsed_ms / 1000;
+                    let tenths = (sw.elapsed_ms % 1000) / 100;
+                    let lbl = gtk4::Label::builder()
+                        .label(format!("{:02}:{:02}.{tenths}", secs / 60, secs % 60))
+                        .xalign(0.0)
+                        .build();
+                    lbl.add_css_class(if focus_id == WidgetId::Stopwatch {
+                        "iskele-dash-big"
+                    } else {
+                        "iskele-dash-metric"
+                    });
+                    card.append(&lbl);
+                    add_muted(&card, &format!("Stopwatch · {} laps", sw.laps_ms.len()));
+                    let row = gtk4::Box::builder().spacing(6).homogeneous(true).build();
+                    let b1 = gtk4::Button::with_label(if sw.running { "Pause" } else { "Start" });
+                    let w1 = Rc::clone(worker);
+                    b1.connect_clicked(move |_| {
+                        w1.dispatch(WidgetId::Stopwatch, WidgetAction::StopwatchStartPause);
+                    });
+                    let b2 = gtk4::Button::with_label("Lap");
+                    let w2 = Rc::clone(worker);
+                    b2.connect_clicked(move |_| {
+                        w2.dispatch(WidgetId::Stopwatch, WidgetAction::StopwatchLap);
+                    });
+                    let b3 = gtk4::Button::with_label("Reset");
+                    let w3 = Rc::clone(worker);
+                    b3.connect_clicked(move |_| {
+                        w3.dispatch(WidgetId::Stopwatch, WidgetAction::StopwatchReset);
+                    });
+                    row.append(&b1);
+                    row.append(&b2);
+                    row.append(&b3);
+                    card.append(&row);
+                    inner.append(&card);
+                }
+            }
+            WidgetId::Countdown => {
+                if let Some(WidgetSnapshot::Countdown(cd)) = snapshots.get(&WidgetId::Countdown) {
+                    let card = dash_card(6);
+                    let lbl = gtk4::Label::builder()
+                        .label(format!(
+                            "{:02}:{:02}",
+                            cd.remaining_secs / 60,
+                            cd.remaining_secs % 60
+                        ))
+                        .xalign(0.0)
+                        .build();
+                    lbl.add_css_class(if focus_id == WidgetId::Countdown {
+                        "iskele-dash-big"
+                    } else {
+                        "iskele-dash-metric"
+                    });
+                    card.append(&lbl);
+                    add_muted(&card, "Countdown");
+                    let row = gtk4::Box::builder().spacing(6).homogeneous(true).build();
+                    for (label, secs) in [("5m", 300_u64), ("15m", 900), ("25m", 1500)] {
+                        let b = gtk4::Button::with_label(label);
+                        let w = Rc::clone(worker);
+                        b.connect_clicked(move |_| {
+                            w.dispatch(WidgetId::Countdown, WidgetAction::CountdownStartSecs(secs));
+                        });
+                        row.append(&b);
+                    }
+                    let reset = gtk4::Button::with_label("Reset");
+                    let w = Rc::clone(worker);
+                    reset.connect_clicked(move |_| {
+                        w.dispatch(WidgetId::Countdown, WidgetAction::CountdownReset);
+                    });
+                    row.append(&reset);
+                    card.append(&row);
+                    inner.append(&card);
+                }
+            }
+            WidgetId::Focus => {
+                if let Some(WidgetSnapshot::Focus(f)) = snapshots.get(&WidgetId::Focus) {
+                    let card = dash_card(6);
+                    let phase_name = match f.phase {
+                        FocusPhase::Idle => "Ready",
+                        FocusPhase::Work => "Focusing",
+                        FocusPhase::ShortBreak => "Short break",
+                        FocusPhase::LongBreak => "Long break",
+                    };
+                    let lbl = gtk4::Label::builder()
+                        .label(format!(
+                            "{:02}:{:02}",
+                            f.remaining_secs / 60,
+                            f.remaining_secs % 60
+                        ))
+                        .xalign(0.0)
+                        .build();
+                    lbl.add_css_class(if focus_id == WidgetId::Focus {
+                        "iskele-dash-big"
+                    } else {
+                        "iskele-dash-metric"
+                    });
+                    card.append(&lbl);
+                    add_muted(
+                        &card,
+                        &format!("{phase_name} · {} completed", f.completed_sessions),
+                    );
+                    let row = gtk4::Box::builder().spacing(6).homogeneous(true).build();
+                    let start = gtk4::Button::with_label("Start 25m");
+                    let w1 = Rc::clone(worker);
+                    start.connect_clicked(move |_| {
+                        w1.dispatch(WidgetId::Focus, WidgetAction::FocusStartWorkSecs(1500));
+                    });
+                    let stop = gtk4::Button::with_label("Stop");
+                    let w2 = Rc::clone(worker);
+                    stop.connect_clicked(move |_| {
+                        w2.dispatch(WidgetId::Focus, WidgetAction::FocusStop);
+                    });
+                    row.append(&start);
+                    row.append(&stop);
+                    card.append(&row);
+                    inner.append(&card);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -1117,44 +1422,850 @@ fn build_quick_settings_flyout<S: std::hash::BuildHasher>(
     }
 }
 
+const DASH_HISTORY_LEN: usize = 36;
+
+/// Live state rendered inside the visual System & Telemetry dashboard popover.
+#[derive(Clone, Default)]
+pub struct TelemetryDashState {
+    pub is_dark: bool,
+    pub stats: Option<SystemStatsSnapshot>,
+    pub net: Option<NetSpeedSnapshot>,
+    pub battery: Option<BatterySnapshot>,
+    pub storage: Option<StorageSnapshot>,
+    pub cpu_hist: VecDeque<f32>,
+    pub rx_hist: VecDeque<u64>,
+    pub tx_hist: VecDeque<u64>,
+}
+
+impl TelemetryDashState {
+    fn from_snapshots<S: std::hash::BuildHasher>(
+        snapshots: &HashMap<WidgetId, WidgetSnapshot, S>,
+        ctx: &WidgetFlyoutContext,
+    ) -> Self {
+        let mut st = Self {
+            is_dark: ctx.is_dark,
+            stats: None,
+            net: None,
+            battery: None,
+            storage: None,
+            cpu_hist: ctx.cpu_history.iter().copied().collect(),
+            rx_hist: ctx.rx_history.iter().copied().collect(),
+            tx_hist: ctx.tx_history.iter().copied().collect(),
+        };
+        st.ingest(snapshots);
+        st
+    }
+
+    fn ingest<S: std::hash::BuildHasher>(
+        &mut self,
+        snapshots: &HashMap<WidgetId, WidgetSnapshot, S>,
+    ) {
+        if let Some(WidgetSnapshot::SystemStats(s)) = snapshots.get(&WidgetId::SystemStats) {
+            self.stats = Some(s.clone());
+            push_bounded(&mut self.cpu_hist, s.cpu_percent.clamp(0.0, 100.0));
+        }
+        if let Some(WidgetSnapshot::NetSpeed(n)) = snapshots.get(&WidgetId::NetSpeed) {
+            self.net = Some(n.clone());
+            push_bounded(&mut self.rx_hist, n.rx_bytes_per_sec);
+            push_bounded(&mut self.tx_hist, n.tx_bytes_per_sec);
+        }
+        if let Some(WidgetSnapshot::Battery(b)) = snapshots.get(&WidgetId::Battery) {
+            self.battery = Some(b.clone());
+        }
+        if let Some(WidgetSnapshot::Storage(s)) = snapshots.get(&WidgetId::Storage) {
+            self.storage = Some(s.clone());
+        }
+    }
+}
+
+fn push_bounded<T>(buf: &mut VecDeque<T>, value: T) {
+    while buf.len() >= DASH_HISTORY_LEN {
+        buf.pop_front();
+    }
+    buf.push_back(value);
+}
+
+struct TelemetryWidgets {
+    status_badge: gtk4::Label,
+    cpu_metric: gtk4::Label,
+    net_iface: gtk4::Label,
+    net_rx: gtk4::Label,
+    net_tx: gtk4::Label,
+    gauges_area: gtk4::DrawingArea,
+    cpu_area: gtk4::DrawingArea,
+    net_area: gtk4::DrawingArea,
+    disk_area: gtk4::DrawingArea,
+}
+
+impl TelemetryWidgets {
+    fn sync_from(&self, state: &TelemetryDashState) {
+        if let Some(s) = &state.stats {
+            let temp_str = s
+                .cpu_temp_c
+                .map_or_else(String::new, |t| format!(" · {t:.0}°C"));
+            self.status_badge.set_text(&if let Some(t) = s.cpu_temp_c {
+                format!("{t:.0}°C · Live")
+            } else {
+                "Live".to_owned()
+            });
+            self.cpu_metric
+                .set_text(&format!("{:.1}%{temp_str}", s.cpu_percent));
+        } else {
+            self.status_badge.set_text("Live");
+            self.cpu_metric.set_text("—");
+        }
+
+        if let Some(n) = &state.net {
+            let iface = if n.connected && !n.interface.is_empty() {
+                n.interface.as_str()
+            } else if n.interface.is_empty() {
+                "Offline"
+            } else {
+                n.interface.as_str()
+            };
+            self.net_iface.set_text(iface);
+            self.net_rx
+                .set_text(&format!("↓ {}", format_rate_dash(n.rx_bytes_per_sec)));
+            self.net_tx
+                .set_text(&format!("↑ {}", format_rate_dash(n.tx_bytes_per_sec)));
+        } else {
+            self.net_iface.set_text("—");
+            self.net_rx.set_text("↓ 0 B/s");
+            self.net_tx.set_text("↑ 0 B/s");
+        }
+
+        let mount_rows = i32::try_from(
+            state
+                .storage
+                .as_ref()
+                .map_or(1, |st| st.mounts.len().clamp(1, 4)),
+        )
+        .unwrap_or(1);
+        self.disk_area.set_content_height(mount_rows * 34 + 6);
+
+        self.gauges_area.queue_draw();
+        self.cpu_area.queue_draw();
+        self.net_area.queue_draw();
+        self.disk_area.queue_draw();
+    }
+}
+
 fn build_telemetry_flyout<S: std::hash::BuildHasher>(
     inner: &gtk4::Box,
     snapshots: &HashMap<WidgetId, WidgetSnapshot, S>,
+    worker: &Rc<WidgetWorker>,
+    pop: &gtk4::Popover,
+    ctx: &WidgetFlyoutContext,
 ) {
-    add_title(inner, "System & Telemetry");
-    if let Some(WidgetSnapshot::SystemStats(s)) = snapshots.get(&WidgetId::SystemStats) {
-        let mem_gib = s.memory_used_bytes as f64 / 1_073_741_824.0;
-        let tot_gib = s.memory_total_bytes as f64 / 1_073_741_824.0;
-        add_muted(
-            inner,
-            &format!(
-                "CPU: {:.1}% · RAM: {mem_gib:.1} / {tot_gib:.1} GiB{}",
-                s.cpu_percent,
-                s.cpu_temp_c
-                    .map_or_else(String::new, |t| format!(" · {t:.0}°C"))
-            ),
-        );
-    }
-    if let Some(WidgetSnapshot::NetSpeed(n)) = snapshots.get(&WidgetId::NetSpeed) {
-        add_muted(
-            inner,
-            &format!(
-                "Net ({}): ↓ {:.1} KB/s · ↑ {:.1} KB/s",
-                n.interface,
-                n.rx_bytes_per_sec as f64 / 1024.0,
-                n.tx_bytes_per_sec as f64 / 1024.0
-            ),
-        );
-    }
-    if let Some(WidgetSnapshot::Storage(st)) = snapshots.get(&WidgetId::Storage) {
-        for m in st.mounts.iter().take(4) {
-            let used = m.used_bytes as f64 / 1_073_741_824.0;
-            let tot = m.total_bytes as f64 / 1_073_741_824.0;
-            add_muted(
-                inner,
-                &format!("{}: {used:.0} / {tot:.0} GiB", m.mount_point),
-            );
+    let state = Rc::new(RefCell::new(TelemetryDashState::from_snapshots(
+        snapshots, ctx,
+    )));
+    let widgets = Rc::new(populate_telemetry_dashboard(inner, &state));
+    widgets.sync_from(&state.borrow());
+
+    let pop_weak = pop.downgrade();
+    let worker_poll = Rc::clone(worker);
+    let state_poll = Rc::clone(&state);
+    let widgets_poll = Rc::clone(&widgets);
+    glib::timeout_add_local(Duration::from_millis(800), move || {
+        let Some(p) = pop_weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if !p.is_visible() {
+            return glib::ControlFlow::Break;
         }
+        let snaps = worker_poll.snapshot_map();
+        let mut st = state_poll.borrow_mut();
+        st.ingest(&snaps);
+        widgets_poll.sync_from(&st);
+        glib::ControlFlow::Continue
+    });
+}
+
+/// Populates a container with the visual System & Telemetry dashboard widgets.
+fn populate_telemetry_dashboard(
+    inner: &gtk4::Box,
+    state: &Rc<RefCell<TelemetryDashState>>,
+) -> TelemetryWidgets {
+    // Header row
+    let header = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let title = gtk4::Label::builder()
+        .label("System & Telemetry")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    title.add_css_class("iskele-flyout-title");
+    let status_badge = gtk4::Label::new(Some("Live"));
+    status_badge.add_css_class("iskele-dash-badge");
+    header.append(&title);
+    header.append(&status_badge);
+    inner.append(&header);
+
+    // 1. Hero Ring Gauges Card
+    let gauges_card = dash_card(4);
+    let gauges_area = gtk4::DrawingArea::builder()
+        .content_width(416)
+        .content_height(114)
+        .build();
+    let st_g = Rc::clone(state);
+    gauges_area.set_draw_func(move |_da, cr, w, h| {
+        draw_hero_gauges(cr, f64::from(w), f64::from(h), &st_g.borrow());
+    });
+    gauges_card.append(&gauges_area);
+    inner.append(&gauges_card);
+
+    // 2. CPU Activity Sparkline Card
+    let cpu_card = dash_card(6);
+    let cpu_hdr = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let cpu_heading = gtk4::Label::builder()
+        .label("CPU ACTIVITY")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    cpu_heading.add_css_class("iskele-dash-heading");
+    let cpu_metric = gtk4::Label::new(Some("—"));
+    cpu_metric.add_css_class("iskele-dash-metric");
+    cpu_hdr.append(&cpu_heading);
+    cpu_hdr.append(&cpu_metric);
+    cpu_card.append(&cpu_hdr);
+
+    let cpu_area = gtk4::DrawingArea::builder()
+        .content_width(416)
+        .content_height(74)
+        .build();
+    let st_c = Rc::clone(state);
+    cpu_area.set_draw_func(move |_da, cr, w, h| {
+        let st = st_c.borrow();
+        draw_cpu_history_graph(cr, f64::from(w), f64::from(h), &st.cpu_hist, st.is_dark);
+    });
+    cpu_card.append(&cpu_area);
+    inner.append(&cpu_card);
+
+    // 3. Network Dual-Curve Card
+    let net_card = dash_card(6);
+    let net_hdr = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    let net_heading = gtk4::Label::new(Some("NETWORK"));
+    net_heading.add_css_class("iskele-dash-heading");
+    let net_iface = gtk4::Label::builder()
+        .label("—")
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    net_iface.add_css_class("iskele-flyout-muted");
+    let net_rx = gtk4::Label::new(Some("↓ 0 B/s"));
+    net_rx.add_css_class("iskele-dash-metric");
+    let net_tx = gtk4::Label::new(Some("↑ 0 B/s"));
+    net_tx.add_css_class("iskele-dash-metric");
+    net_hdr.append(&net_heading);
+    net_hdr.append(&net_iface);
+    net_hdr.append(&net_rx);
+    net_hdr.append(&net_tx);
+    net_card.append(&net_hdr);
+
+    let net_area = gtk4::DrawingArea::builder()
+        .content_width(416)
+        .content_height(70)
+        .build();
+    let st_n = Rc::clone(state);
+    net_area.set_draw_func(move |_da, cr, w, h| {
+        let st = st_n.borrow();
+        draw_network_history_graph(
+            cr,
+            f64::from(w),
+            f64::from(h),
+            &st.rx_hist,
+            &st.tx_hist,
+            st.is_dark,
+        );
+    });
+    net_card.append(&net_area);
+    inner.append(&net_card);
+
+    // 4. Disk Storage Bars Card
+    let disk_card = dash_card(6);
+    let disk_heading = gtk4::Label::builder()
+        .label("DISK STORAGE")
+        .xalign(0.0)
+        .build();
+    disk_heading.add_css_class("iskele-dash-heading");
+    disk_card.append(&disk_heading);
+
+    let mount_rows = i32::try_from(
+        state
+            .borrow()
+            .storage
+            .as_ref()
+            .map_or(1, |st| st.mounts.len().clamp(1, 4)),
+    )
+    .unwrap_or(1);
+    let disk_area = gtk4::DrawingArea::builder()
+        .content_width(416)
+        .content_height(mount_rows * 34 + 6)
+        .build();
+    let st_d = Rc::clone(state);
+    disk_area.set_draw_func(move |_da, cr, w, h| {
+        let st = st_d.borrow();
+        draw_storage_bars(
+            cr,
+            f64::from(w),
+            f64::from(h),
+            st.storage.as_ref(),
+            st.is_dark,
+        );
+    });
+    disk_card.append(&disk_area);
+    inner.append(&disk_card);
+
+    TelemetryWidgets {
+        status_badge,
+        cpu_metric,
+        net_iface,
+        net_rx,
+        net_tx,
+        gauges_area,
+        cpu_area,
+        net_area,
+        disk_area,
+    }
+}
+
+fn draw_hero_gauges(cr: &cairo::Context, w: f64, _h: f64, state: &TelemetryDashState) {
+    let is_dark = state.is_dark;
+    let col_w = w / 3.0;
+    let cy = 44.0;
+    let radius = 32.0;
+
+    // Gauge 1: CPU
+    let cpu_pct = state
+        .stats
+        .as_ref()
+        .map_or(0.0, |s| s.cpu_percent.clamp(0.0, 100.0));
+    let cpu_color = if cpu_pct >= 80.0 {
+        (0.95, 0.25, 0.23)
+    } else {
+        (0.98, 0.56, 0.08)
+    };
+    let cpu_sub = state
+        .stats
+        .as_ref()
+        .and_then(|s| s.cpu_temp_c)
+        .map_or_else(|| "CPU".to_owned(), |t| format!("CPU · {t:.0}°C"));
+    draw_large_ring(
+        cr,
+        col_w * 0.5,
+        cy,
+        radius,
+        f64::from(cpu_pct) / 100.0,
+        cpu_color,
+        &format!("{cpu_pct:.0}%"),
+        &cpu_sub,
+        is_dark,
+    );
+
+    // Gauge 2: RAM
+    let (ram_pct, ram_sub) = state.stats.as_ref().map_or_else(
+        || (0.0, "RAM".to_owned()),
+        |s| {
+            let pct = if s.memory_total_bytes > 0 {
+                (s.memory_used_bytes as f64 / s.memory_total_bytes as f64 * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            let used_g = s.memory_used_bytes as f64 / 1_073_741_824.0;
+            let tot_g = s.memory_total_bytes as f64 / 1_073_741_824.0;
+            (pct, format!("RAM · {used_g:.1}/{tot_g:.1}G"))
+        },
+    );
+    draw_large_ring(
+        cr,
+        col_w * 1.5,
+        cy,
+        radius,
+        ram_pct / 100.0,
+        (0.04, 0.52, 1.0),
+        &format!("{ram_pct:.0}%"),
+        &ram_sub,
+        is_dark,
+    );
+
+    // Gauge 3: GPU -> Battery -> Root Disk fallback
+    let (third_ratio, third_color, third_val, third_sub) =
+        if let Some(gpu_pct) = state.stats.as_ref().and_then(|s| s.gpu_percent) {
+            let clamped = gpu_pct.clamp(0.0, 100.0);
+            let sub = state
+                .stats
+                .as_ref()
+                .and_then(|s| s.gpu_temp_c)
+                .map_or_else(|| "GPU".to_owned(), |t| format!("GPU · {t:.0}°C"));
+            (
+                f64::from(clamped) / 100.0,
+                (0.62, 0.36, 0.96),
+                format!("{clamped:.0}%"),
+                sub,
+            )
+        } else if let Some(bat) = state.battery.as_ref().filter(|b| b.present) {
+            let clamped = bat.percentage.clamp(0.0, 100.0);
+            let col = if clamped <= 15.0 {
+                (0.95, 0.25, 0.23)
+            } else if clamped <= 30.0 {
+                (0.96, 0.62, 0.06)
+            } else {
+                (0.16, 0.78, 0.36)
+            };
+            let sub = if bat.status == BatteryStatus::Charging {
+                "Battery · Chg".to_owned()
+            } else {
+                "Battery".to_owned()
+            };
+            (
+                f64::from(clamped) / 100.0,
+                col,
+                format!("{clamped:.0}%"),
+                sub,
+            )
+        } else if let Some(m) = state.storage.as_ref().and_then(|st| st.mounts.first()) {
+            let pct = if m.total_bytes > 0 {
+                (m.used_bytes as f64 / m.total_bytes as f64 * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            (
+                pct / 100.0,
+                (0.02, 0.71, 0.83),
+                format!("{pct:.0}%"),
+                format!("Disk {}", m.mount_point),
+            )
+        } else {
+            (0.0, (0.02, 0.71, 0.83), "—".to_owned(), "Disk".to_owned())
+        };
+
+    draw_large_ring(
+        cr,
+        col_w * 2.5,
+        cy,
+        radius,
+        third_ratio,
+        third_color,
+        &third_val,
+        &third_sub,
+        is_dark,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_large_ring(
+    cr: &cairo::Context,
+    cx: f64,
+    cy: f64,
+    radius: f64,
+    ratio: f64,
+    rgb: (f64, f64, f64),
+    value_text: &str,
+    caption: &str,
+    is_dark: bool,
+) {
+    let clamped = ratio.clamp(0.0, 1.0);
+    let start = -std::f64::consts::FRAC_PI_2;
+
+    cr.set_line_width(6.5);
+    cr.set_line_cap(cairo::LineCap::Round);
+    if is_dark {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.14);
+    } else {
+        cr.set_source_rgba(0.10, 0.14, 0.22, 0.12);
+    }
+    cr.new_path();
+    cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
+    let _ = cr.stroke();
+
+    if clamped > 0.005 {
+        cr.set_source_rgba(rgb.0, rgb.1, rgb.2, 0.96);
+        cr.new_path();
+        cr.arc(
+            cx,
+            cy,
+            radius,
+            start,
+            start + clamped * std::f64::consts::TAU,
+        );
+        let _ = cr.stroke();
+    }
+
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(14.5);
+    if let Ok(ext) = cr.text_extents(value_text) {
+        if is_dark {
+            cr.set_source_rgba(0.97, 0.98, 1.0, 0.96);
+        } else {
+            cr.set_source_rgba(0.09, 0.12, 0.18, 0.94);
+        }
+        cr.move_to(
+            cx - ext.width() * 0.5 - ext.x_bearing(),
+            cy + ext.height() * 0.36,
+        );
+        let _ = cr.show_text(value_text);
+        cr.new_path();
+    }
+
+    cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+    cr.set_font_size(10.5);
+    if let Ok(ext) = cr.text_extents(caption) {
+        if is_dark {
+            cr.set_source_rgba(0.82, 0.87, 0.94, 0.80);
+        } else {
+            cr.set_source_rgba(0.24, 0.30, 0.40, 0.88);
+        }
+        cr.move_to(cx - ext.width() * 0.5 - ext.x_bearing(), cy + radius + 19.0);
+        let _ = cr.show_text(caption);
+        cr.new_path();
+    }
+}
+
+fn draw_cpu_history_graph(
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    samples: &VecDeque<f32>,
+    is_dark: bool,
+) {
+    let pad_top = 4.0;
+    let pad_bot = 6.0;
+    let plot_h = (h - pad_top - pad_bot).max(12.0);
+    let grid_rgba = if is_dark {
+        (1.0, 1.0, 1.0, 0.10)
+    } else {
+        (0.10, 0.14, 0.22, 0.10)
+    };
+
+    // Subtle horizontal gridlines at 25%, 50%, 75%
+    cr.set_line_width(1.0);
+    cr.set_source_rgba(grid_rgba.0, grid_rgba.1, grid_rgba.2, grid_rgba.3);
+    for frac in [0.25, 0.50, 0.75] {
+        let gy = pad_top + plot_h * frac;
+        cr.new_path();
+        cr.move_to(0.0, gy);
+        cr.line_to(w, gy);
+        let _ = cr.stroke();
+    }
+
+    let pts: Vec<(f64, f64)> = if samples.len() >= 2 {
+        let step_x = w / (samples.len() - 1) as f64;
+        samples
+            .iter()
+            .enumerate()
+            .map(|(i, val)| {
+                let norm = (f64::from(*val) / 100.0).clamp(0.0, 1.0);
+                (i as f64 * step_x, pad_top + plot_h * (1.0 - norm))
+            })
+            .collect()
+    } else {
+        let y = samples.back().map_or(pad_top + plot_h * 0.9, |val| {
+            let norm = (f64::from(*val) / 100.0).clamp(0.0, 1.0);
+            pad_top + plot_h * (1.0 - norm)
+        });
+        vec![(0.0, y), (w, y)]
+    };
+
+    let (r, g, b) = (0.98, 0.56, 0.08);
+
+    // Area fill under CPU curve
+    cr.new_path();
+    cr.move_to(0.0, pad_top + plot_h);
+    for (px, py) in &pts {
+        cr.line_to(*px, *py);
+    }
+    cr.line_to(w, pad_top + plot_h);
+    cr.close_path();
+    let grad = cairo::LinearGradient::new(0.0, pad_top, 0.0, pad_top + plot_h);
+    grad.add_color_stop_rgba(0.0, r, g, b, if is_dark { 0.36 } else { 0.28 });
+    grad.add_color_stop_rgba(1.0, r, g, b, 0.02);
+    let _ = cr.set_source(&grad);
+    let _ = cr.fill();
+
+    // Crisp stroke
+    cr.new_path();
+    for (i, (px, py)) in pts.iter().enumerate() {
+        if i == 0 {
+            cr.move_to(*px, *py);
+        } else {
+            cr.line_to(*px, *py);
+        }
+    }
+    cr.set_line_width(2.2);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_source_rgba(r, g, b, 0.96);
+    let _ = cr.stroke();
+
+    // Active endpoint dot
+    if let Some(&(ex, ey)) = pts.last() {
+        cr.new_path();
+        cr.set_source_rgba(r, g, b, 1.0);
+        cr.arc(ex - 2.0, ey, 3.4, 0.0, std::f64::consts::TAU);
+        let _ = cr.fill();
+    }
+}
+
+fn draw_network_history_graph(
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    rx_hist: &VecDeque<u64>,
+    tx_hist: &VecDeque<u64>,
+    is_dark: bool,
+) {
+    let pad_top = 4.0;
+    let pad_bot = 6.0;
+    let plot_h = (h - pad_top - pad_bot).max(12.0);
+    let grid_rgba = if is_dark {
+        (1.0, 1.0, 1.0, 0.10)
+    } else {
+        (0.10, 0.14, 0.22, 0.10)
+    };
+    cr.set_line_width(1.0);
+    cr.set_source_rgba(grid_rgba.0, grid_rgba.1, grid_rgba.2, grid_rgba.3);
+    cr.new_path();
+    cr.move_to(0.0, pad_top + plot_h * 0.5);
+    cr.line_to(w, pad_top + plot_h * 0.5);
+    let _ = cr.stroke();
+
+    let peak = rx_hist
+        .iter()
+        .chain(tx_hist.iter())
+        .copied()
+        .max()
+        .unwrap_or(0)
+        .max(10_240) as f64;
+
+    draw_rate_series(
+        cr,
+        w,
+        pad_top,
+        plot_h,
+        rx_hist,
+        peak,
+        (0.02, 0.71, 0.83),
+        true,
+        is_dark,
+    );
+    draw_rate_series(
+        cr,
+        w,
+        pad_top,
+        plot_h,
+        tx_hist,
+        peak,
+        (0.66, 0.33, 0.97),
+        false,
+        is_dark,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rate_series(
+    cr: &cairo::Context,
+    w: f64,
+    pad_top: f64,
+    plot_h: f64,
+    samples: &VecDeque<u64>,
+    peak: f64,
+    rgb: (f64, f64, f64),
+    fill_area: bool,
+    is_dark: bool,
+) {
+    let pts: Vec<(f64, f64)> = if samples.len() >= 2 {
+        let step_x = w / (samples.len() - 1) as f64;
+        samples
+            .iter()
+            .enumerate()
+            .map(|(i, val)| {
+                let norm = (*val as f64 / peak).clamp(0.0, 1.0);
+                (i as f64 * step_x, pad_top + plot_h * (1.0 - norm))
+            })
+            .collect()
+    } else {
+        let y = samples.back().map_or(pad_top + plot_h, |val| {
+            let norm = (*val as f64 / peak).clamp(0.0, 1.0);
+            pad_top + plot_h * (1.0 - norm)
+        });
+        vec![(0.0, y), (w, y)]
+    };
+
+    if fill_area {
+        cr.new_path();
+        cr.move_to(0.0, pad_top + plot_h);
+        for (px, py) in &pts {
+            cr.line_to(*px, *py);
+        }
+        cr.line_to(w, pad_top + plot_h);
+        cr.close_path();
+        let grad = cairo::LinearGradient::new(0.0, pad_top, 0.0, pad_top + plot_h);
+        grad.add_color_stop_rgba(0.0, rgb.0, rgb.1, rgb.2, if is_dark { 0.30 } else { 0.24 });
+        grad.add_color_stop_rgba(1.0, rgb.0, rgb.1, rgb.2, 0.02);
+        let _ = cr.set_source(&grad);
+        let _ = cr.fill();
+    }
+
+    cr.new_path();
+    for (i, (px, py)) in pts.iter().enumerate() {
+        if i == 0 {
+            cr.move_to(*px, *py);
+        } else {
+            cr.line_to(*px, *py);
+        }
+    }
+    cr.set_line_width(2.0);
+    cr.set_line_join(cairo::LineJoin::Round);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_source_rgba(rgb.0, rgb.1, rgb.2, 0.96);
+    let _ = cr.stroke();
+}
+
+fn draw_storage_bars(
+    cr: &cairo::Context,
+    w: f64,
+    _h: f64,
+    storage: Option<&StorageSnapshot>,
+    is_dark: bool,
+) {
+    let text_primary = if is_dark {
+        (0.95, 0.97, 1.0, 0.94)
+    } else {
+        (0.10, 0.13, 0.19, 0.94)
+    };
+    let text_muted = if is_dark {
+        (0.75, 0.80, 0.88, 0.78)
+    } else {
+        (0.28, 0.34, 0.44, 0.85)
+    };
+    let track = if is_dark {
+        (1.0, 1.0, 1.0, 0.13)
+    } else {
+        (0.10, 0.14, 0.22, 0.12)
+    };
+
+    let Some(st) = storage.filter(|s| !s.mounts.is_empty()) else {
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+        cr.set_font_size(11.0);
+        cr.set_source_rgba(text_muted.0, text_muted.1, text_muted.2, text_muted.3);
+        cr.move_to(2.0, 18.0);
+        let _ = cr.show_text("No mounted disks detected");
+        cr.new_path();
+        return;
+    };
+
+    for (idx, m) in st.mounts.iter().take(4).enumerate() {
+        let y = idx as f64 * 34.0;
+        let used_g = m.used_bytes as f64 / 1_073_741_824.0;
+        let tot_g = m.total_bytes as f64 / 1_073_741_824.0;
+        let ratio = if m.total_bytes > 0 {
+            (m.used_bytes as f64 / m.total_bytes as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let pct = ratio * 100.0;
+        let bar_rgb = if pct >= 90.0 {
+            (0.95, 0.25, 0.23)
+        } else if pct >= 75.0 {
+            (0.96, 0.62, 0.06)
+        } else {
+            (0.02, 0.71, 0.83)
+        };
+
+        let left_text = if m.label.is_empty() || m.label == m.mount_point {
+            m.mount_point.clone()
+        } else {
+            format!("{} ({})", m.label, m.mount_point)
+        };
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+        cr.set_font_size(11.0);
+        cr.set_source_rgba(
+            text_primary.0,
+            text_primary.1,
+            text_primary.2,
+            text_primary.3,
+        );
+        cr.move_to(2.0, y + 13.0);
+        let _ = cr.show_text(&left_text);
+        cr.new_path();
+
+        let right_text = format!("{used_g:.0} / {tot_g:.0} GiB ({pct:.0}%)");
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+        cr.set_font_size(10.5);
+        if let Ok(ext) = cr.text_extents(&right_text) {
+            cr.set_source_rgba(text_muted.0, text_muted.1, text_muted.2, text_muted.3);
+            cr.move_to(w - ext.width() - ext.x_bearing() - 2.0, y + 13.0);
+            let _ = cr.show_text(&right_text);
+            cr.new_path();
+        }
+
+        draw_rounded_progress_bar(cr, 2.0, y + 19.0, w - 4.0, 8.0, ratio, bar_rgb, track);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_rounded_progress_bar(
+    cr: &cairo::Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    ratio: f64,
+    rgb: (f64, f64, f64),
+    track: (f64, f64, f64, f64),
+) {
+    let r = h * 0.5;
+    draw_pill_path(cr, x, y, w, h, r);
+    cr.set_source_rgba(track.0, track.1, track.2, track.3);
+    let _ = cr.fill();
+
+    let fill_w = (w * ratio.clamp(0.0, 1.0)).max(0.0);
+    if fill_w > 1.0 {
+        let clamped_w = fill_w.max(h).min(w);
+        draw_pill_path(cr, x, y, clamped_w, h, r);
+        cr.set_source_rgba(rgb.0, rgb.1, rgb.2, 0.96);
+        let _ = cr.fill();
+    }
+}
+
+fn draw_pill_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radius: f64) {
+    let r = radius.min(w * 0.5).min(h * 0.5);
+    cr.new_path();
+    cr.arc(x + w - r, y + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
+    cr.arc(
+        x + r,
+        y + h - r,
+        r,
+        std::f64::consts::FRAC_PI_2,
+        std::f64::consts::PI,
+    );
+    cr.arc(
+        x + r,
+        y + r,
+        r,
+        std::f64::consts::PI,
+        3.0 * std::f64::consts::FRAC_PI_2,
+    );
+    cr.close_path();
+}
+
+fn format_rate_dash(bps: u64) -> String {
+    if bps >= 1_048_576 {
+        format!("{:.1} MB/s", bps as f64 / 1_048_576.0)
+    } else if bps >= 1024 {
+        format!("{:.0} KB/s", bps as f64 / 1024.0)
+    } else {
+        format!("{bps} B/s")
     }
 }
 
@@ -1162,32 +2273,214 @@ fn build_weather_flyout(
     inner: &gtk4::Box,
     snap: Option<&WidgetSnapshot>,
     worker: &Rc<WidgetWorker>,
+    pop: &gtk4::Popover,
+    on_set_weather_city: Option<Rc<dyn Fn(String)>>,
 ) {
-    add_title(inner, "Weather");
-    if let Some(WidgetSnapshot::Weather(w)) = snap {
+    let initial_weather = match snap {
+        Some(WidgetSnapshot::Weather(w)) => Some(w.clone()),
+        _ => None,
+    };
+
+    let content_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(8)
+        .build();
+    render_weather_content(&content_box, initial_weather.as_ref());
+    inner.append(&content_box);
+
+    let city_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    let entry = gtk4::Entry::builder()
+        .placeholder_text("City (e.g. Yalova)")
+        .hexpand(true)
+        .build();
+    if let Some(w) = &initial_weather {
+        let short = w.location.split(',').next().unwrap_or(&w.location).trim();
+        entry.set_text(short);
+    }
+    let set_btn = gtk4::Button::with_label("Set");
+    set_btn.add_css_class("suggested-action");
+    let refresh_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
+    refresh_btn.set_tooltip_text(Some("Refresh forecast"));
+
+    let status_lbl = gtk4::Label::builder()
+        .label("")
+        .xalign(0.0)
+        .visible(false)
+        .build();
+    status_lbl.add_css_class("iskele-flyout-muted");
+
+    let apply_city = {
+        let entry = entry.clone();
+        let worker = Rc::clone(worker);
+        let status_lbl = status_lbl.clone();
+        let content_box = content_box.clone();
+        let pop_weak = pop.downgrade();
+        let prev_updated = initial_weather
+            .as_ref()
+            .map(|w| (w.location.clone(), w.updated_epoch_secs));
+        let on_set_cb = on_set_weather_city;
+        Rc::new(move || {
+            let city = entry.text().trim().to_owned();
+            if city.is_empty() {
+                return;
+            }
+            status_lbl.set_text(&format!("Updating weather for {city}…"));
+            status_lbl.set_visible(true);
+            if let Some(cb) = &on_set_cb {
+                cb(city);
+            } else {
+                worker.dispatch(WidgetId::Weather, WidgetAction::SetWeatherCity(city));
+            }
+
+            let worker_p = Rc::clone(&worker);
+            let cb_box = content_box.clone();
+            let st_lbl = status_lbl.clone();
+            let pw = pop_weak.clone();
+            let prev = prev_updated.clone();
+            let ticks = Rc::new(RefCell::new(0_u8));
+            glib::timeout_add_local(Duration::from_millis(350), move || {
+                let Some(p) = pw.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if !p.is_visible() {
+                    return glib::ControlFlow::Break;
+                }
+                let mut t = ticks.borrow_mut();
+                *t += 1;
+                if let Some(WidgetSnapshot::Weather(w)) =
+                    worker_p.snapshot_map().get(&WidgetId::Weather)
+                {
+                    let cur = Some((w.location.clone(), w.updated_epoch_secs));
+                    if cur != prev {
+                        render_weather_content(&cb_box, Some(w));
+                        st_lbl.set_visible(false);
+                        return glib::ControlFlow::Break;
+                    }
+                }
+                if *t >= 20 {
+                    st_lbl.set_text("Could not update yet — try Refresh.");
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+        })
+    };
+
+    let on_set = Rc::clone(&apply_city);
+    set_btn.connect_clicked(move |_| on_set());
+    let on_enter = Rc::clone(&apply_city);
+    entry.connect_activate(move |_| on_enter());
+
+    let w_ref = Rc::clone(worker);
+    let st_ref = status_lbl.clone();
+    refresh_btn.connect_clicked(move |_| {
+        st_ref.set_text("Refreshing…");
+        st_ref.set_visible(true);
+        w_ref.dispatch(WidgetId::Weather, WidgetAction::RefreshWeather);
+    });
+
+    city_row.append(&entry);
+    city_row.append(&set_btn);
+    city_row.append(&refresh_btn);
+    inner.append(&city_row);
+    inner.append(&status_lbl);
+}
+
+fn render_weather_content(container: &gtk4::Box, weather: Option<&WeatherSnapshot>) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+
+    let hero = dash_card(6);
+    if let Some(w) = weather {
+        let top_row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(12)
+            .build();
+        let glyph = gtk4::Label::new(Some(crate::widgets_bar::weather_icon_symbol(
+            w.weather_code,
+        )));
+        glyph.add_css_class("iskele-dash-big");
+        let temp_lbl = gtk4::Label::new(Some(&format!("{:.0}°C", w.temperature_c)));
+        temp_lbl.add_css_class("iskele-dash-big");
+        let info_col = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(1)
+            .hexpand(true)
+            .valign(gtk4::Align::Center)
+            .build();
+        let loc_lbl = gtk4::Label::builder()
+            .label(&w.location)
+            .xalign(0.0)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
+        loc_lbl.add_css_class("iskele-flyout-title");
+        let sum_lbl = gtk4::Label::builder().label(&w.summary).xalign(0.0).build();
+        sum_lbl.add_css_class("iskele-flyout-muted");
+        info_col.append(&loc_lbl);
+        info_col.append(&sum_lbl);
+        top_row.append(&glyph);
+        top_row.append(&temp_lbl);
+        top_row.append(&info_col);
+        hero.append(&top_row);
+
         add_muted(
-            inner,
+            &hero,
             &format!(
-                "{}: {:.1}°C (feels {:.1}°C) · {} · Wind {:.0} km/h",
-                w.location, w.temperature_c, w.feels_like_c, w.summary, w.wind_kmh
+                "Feels {:.0}°C · Humidity {}% · Wind {:.0} km/h",
+                w.feels_like_c, w.humidity_pct, w.wind_kmh
             ),
         );
-        for day in w.forecast.iter().take(4) {
-            add_muted(
-                inner,
-                &format!(
-                    "{}: {:.0}°..{:.0}°C ({})",
-                    day.date, day.temp_min_c, day.temp_max_c, day.summary
-                ),
-            );
+        container.append(&hero);
+
+        if !w.forecast.is_empty() {
+            let fc_card = dash_card(5);
+            let fc_hdr = gtk4::Label::builder().label("FORECAST").xalign(0.0).build();
+            fc_hdr.add_css_class("iskele-dash-heading");
+            fc_card.append(&fc_hdr);
+
+            for day in w.forecast.iter().take(4) {
+                let row = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Horizontal)
+                    .spacing(8)
+                    .build();
+                let date_lbl = gtk4::Label::builder()
+                    .label(&day.date)
+                    .xalign(0.0)
+                    .width_chars(10)
+                    .build();
+                date_lbl.add_css_class("iskele-flyout-muted");
+                let icon_lbl = gtk4::Label::new(Some(crate::widgets_bar::weather_icon_symbol(
+                    day.weather_code,
+                )));
+                let desc_lbl = gtk4::Label::builder()
+                    .label(&day.summary)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .build();
+                desc_lbl.add_css_class("iskele-flyout-muted");
+                let range_lbl = gtk4::Label::builder()
+                    .label(format!("{:.0}° / {:.0}°", day.temp_min_c, day.temp_max_c))
+                    .xalign(1.0)
+                    .build();
+                range_lbl.add_css_class("iskele-dash-metric");
+                row.append(&date_lbl);
+                row.append(&icon_lbl);
+                row.append(&desc_lbl);
+                row.append(&range_lbl);
+                fc_card.append(&row);
+            }
+            container.append(&fc_card);
         }
     } else {
-        add_muted(inner, "Fetching forecast…");
+        add_title(&hero, "Weather");
+        add_muted(&hero, "Fetching forecast…");
+        container.append(&hero);
     }
-    let refresh = gtk4::Button::with_label("Refresh");
-    let w = Rc::clone(worker);
-    refresh.connect_clicked(move |_| w.dispatch(WidgetId::Weather, WidgetAction::RefreshWeather));
-    inner.append(&refresh);
 }
 
 fn build_screenshot_flyout(

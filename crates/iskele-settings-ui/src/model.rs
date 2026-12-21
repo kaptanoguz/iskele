@@ -75,8 +75,10 @@ pub(crate) const fn widget_label(id: WidgetId) -> &'static str {
 pub(crate) const fn widget_description(id: WidgetId) -> &'static str {
     match id {
         WidgetId::Clock => "Two-line clock with date and calendar popover.",
-        WidgetId::Weather => "Current temperature, wind speed, and forecast.",
-        WidgetId::DayProgress => "CoolDock-style 3×10 dot-matrix day progress.",
+        WidgetId::Weather => "Current temperature, wind speed, and forecast for your chosen city.",
+        WidgetId::DayProgress => {
+            "Shows how much of today (24h) and this year has elapsed as a 3×10 dot grid."
+        }
         WidgetId::Stopwatch => "Live tenths stopwatch with inline controls.",
         WidgetId::Countdown => "Quick countdown timer pill.",
         WidgetId::Focus => "Pomodoro focus session timer with DND option.",
@@ -371,6 +373,7 @@ define_fields! {
     Opacity => "opacity", Number;
     BlurRadius => "blur_radius", Number;
     IconPack => "icon_pack", Text;
+    WeatherCity => "weather_city", Text;
     DockWidgets => "dock_widgets", DockWidgets;
     TopStripEnabled => "top_strip_enabled", Toggle;
     DynamicIsland => "dynamic_island", Toggle;
@@ -381,7 +384,7 @@ define_fields! {
 }
 
 const _: () = {
-    assert!(FieldId::ALL.len() == 29);
+    assert!(FieldId::ALL.len() == 30);
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -456,6 +459,7 @@ pub(crate) const fn number_spec(field: FieldId) -> Option<NumberSpec> {
         | FieldId::Theme
         | FieldId::GlassMode
         | FieldId::IconPack
+        | FieldId::WeatherCity
         | FieldId::DockWidgets
         | FieldId::TopStripEnabled
         | FieldId::DynamicIsland
@@ -638,12 +642,20 @@ const APPEARANCE_CONTROLS: &[ControlSpec] = &[
     ),
 ];
 
-const WIDGET_CONTROLS: &[ControlSpec] = &[spec(
-    FieldId::DockWidgets,
-    "Dock widgets",
-    "Show, compact, and reorder non-AI widgets.",
-    "",
-)];
+const WIDGET_CONTROLS: &[ControlSpec] = &[
+    spec(
+        FieldId::WeatherCity,
+        "Weather city",
+        "City name for the Weather widget (e.g. Yalova, Istanbul, Ankara).",
+        "Weather",
+    ),
+    spec(
+        FieldId::DockWidgets,
+        "Dock widgets",
+        "Show, compact, and reorder non-AI widgets.",
+        "",
+    ),
+];
 
 const TOP_CONTROLS: &[ControlSpec] = &[
     spec(
@@ -844,6 +856,7 @@ pub(crate) fn choice_labels(field: FieldId, themes: &[ThemeChoice]) -> Vec<Strin
         | FieldId::Opacity
         | FieldId::BlurRadius
         | FieldId::IconPack
+        | FieldId::WeatherCity
         | FieldId::DockWidgets
         | FieldId::TopStripEnabled
         | FieldId::DynamicIsland
@@ -882,6 +895,7 @@ pub(crate) fn choice_index(field: FieldId, config: &IskeleConfig, themes: &[Them
         | FieldId::Opacity
         | FieldId::BlurRadius
         | FieldId::IconPack
+        | FieldId::WeatherCity
         | FieldId::DockWidgets
         | FieldId::TopStripEnabled
         | FieldId::DynamicIsland
@@ -941,6 +955,7 @@ pub(crate) fn set_choice(
         | FieldId::Opacity
         | FieldId::BlurRadius
         | FieldId::IconPack
+        | FieldId::WeatherCity
         | FieldId::DockWidgets
         | FieldId::TopStripEnabled
         | FieldId::DynamicIsland
@@ -980,6 +995,7 @@ pub(crate) fn toggle_value(config: &IskeleConfig, field: FieldId) -> bool {
         | FieldId::Opacity
         | FieldId::BlurRadius
         | FieldId::IconPack
+        | FieldId::WeatherCity
         | FieldId::DockWidgets
         | FieldId::TopStripHeight
         | FieldId::TopStripZones => false,
@@ -1014,6 +1030,7 @@ pub(crate) fn set_toggle(config: &mut IskeleConfig, field: FieldId, value: bool)
         | FieldId::Opacity
         | FieldId::BlurRadius
         | FieldId::IconPack
+        | FieldId::WeatherCity
         | FieldId::DockWidgets
         | FieldId::TopStripHeight
         | FieldId::TopStripZones => {}
@@ -1046,6 +1063,7 @@ pub(crate) fn number_value(config: &IskeleConfig, field: FieldId) -> f64 {
         | FieldId::Theme
         | FieldId::GlassMode
         | FieldId::IconPack
+        | FieldId::WeatherCity
         | FieldId::DockWidgets
         | FieldId::TopStripEnabled
         | FieldId::DynamicIsland
@@ -1084,6 +1102,7 @@ pub(crate) fn set_number(config: &mut IskeleConfig, field: FieldId, value: f64) 
         | FieldId::Theme
         | FieldId::GlassMode
         | FieldId::IconPack
+        | FieldId::WeatherCity
         | FieldId::DockWidgets
         | FieldId::TopStripEnabled
         | FieldId::DynamicIsland
@@ -1104,6 +1123,20 @@ pub(crate) fn set_icon_pack(config: &mut IskeleConfig, text: &str) {
         None
     } else {
         Some(trimmed.to_owned())
+    };
+}
+
+#[must_use]
+pub(crate) fn weather_city_text(config: &IskeleConfig) -> String {
+    config.weather_city.clone()
+}
+
+pub(crate) fn set_weather_city(config: &mut IskeleConfig, raw: &str) {
+    let trimmed = raw.trim();
+    config.weather_city = if trimmed.is_empty() {
+        "Istanbul".to_owned()
+    } else {
+        trimmed.to_owned()
     };
 }
 
@@ -1314,6 +1347,7 @@ mod tests {
             "opacity",
             "blur_radius",
             "icon_pack",
+            "weather_city",
             "dock_widgets",
             "top_strip_enabled",
             "dynamic_island",
@@ -1458,6 +1492,12 @@ mod tests {
         set_icon_pack(&mut config, " \t ");
         assert_eq!(config.appearance.icon_pack, None);
         assert_eq!(icon_pack_text(&config), "");
+
+        set_weather_city(&mut config, "  Yalova  ");
+        assert_eq!(config.weather_city, "Yalova");
+        assert_eq!(weather_city_text(&config), "Yalova");
+        set_weather_city(&mut config, "   ");
+        assert_eq!(config.weather_city, "Istanbul");
     }
 
     #[test]
