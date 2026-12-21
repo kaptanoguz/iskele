@@ -2194,23 +2194,29 @@ fn build_quick_settings_flyout<S: std::hash::BuildHasher>(
 
         if let Some(bright) = qs.brightness_percent {
             toggles_card.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+            let initial_pct = bright.round().clamp(5.0, 100.0) as u8;
             let bright_lbl = gtk4::Label::builder()
-                .label(format!("Brightness · {bright:.0}%"))
+                .label(format!("Brightness · {initial_pct}%"))
                 .xalign(0.0)
                 .build();
             bright_lbl.add_css_class("iskele-flyout-muted");
             toggles_card.append(&bright_lbl);
-            let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 5.0, 100.0, 5.0);
-            scale.set_value(f64::from(bright));
+            let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 5.0, 100.0, 1.0);
+            scale.set_round_digits(0);
+            scale.set_value(f64::from(initial_pct));
+            let last_sent_pct = Rc::new(Cell::new(initial_pct));
             let wb = Rc::clone(worker);
             let bl = bright_lbl.clone();
             scale.connect_value_changed(move |s| {
-                let val = s.value();
-                bl.set_text(&format!("Brightness · {val:.0}%"));
-                wb.dispatch(
-                    WidgetId::QuickSettings,
-                    WidgetAction::SetBrightnessPercent(val as f32),
-                );
+                let pct = s.value().round().clamp(5.0, 100.0) as u8;
+                bl.set_text(&format!("Brightness · {pct}%"));
+                if pct != last_sent_pct.get() {
+                    last_sent_pct.set(pct);
+                    wb.dispatch(
+                        WidgetId::QuickSettings,
+                        WidgetAction::SetBrightnessPercent(f32::from(pct)),
+                    );
+                }
             });
             toggles_card.append(&scale);
         }

@@ -117,10 +117,17 @@ fn run_worker(
     while !stop.load(Ordering::Relaxed) {
         match action_rx.recv_timeout(Duration::from_millis(250)) {
             Ok((id, action)) => {
-                if let Err(err) = registry.dispatch(id, action) {
-                    warn!(?id, "widget action failed: {err}");
+                let batch = drain_and_coalesce_actions((id, action), action_rx);
+                let mut affected = Vec::with_capacity(batch.len());
+                for (act_id, act) in batch {
+                    if let Err(err) = registry.dispatch(act_id, act) {
+                        warn!(?act_id, "widget action failed: {err}");
+                    }
+                    if !affected.contains(&act_id) {
+                        affected.push(act_id);
+                    }
                 }
-                poll_group(&mut registry, &[id], snapshots);
+                poll_group(&mut registry, &affected, snapshots);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -146,6 +153,44 @@ fn run_worker(
     }
 }
 
+fn drain_and_coalesce_actions(
+    first: (WidgetId, WidgetAction),
+    rx: &Receiver<(WidgetId, WidgetAction)>,
+) -> Vec<(WidgetId, WidgetAction)> {
+    let mut batch = Vec::new();
+    push_coalesced(&mut batch, first);
+    while let Ok(item) = rx.try_recv() {
+        push_coalesced(&mut batch, item);
+    }
+    batch
+}
+
+fn push_coalesced(batch: &mut Vec<(WidgetId, WidgetAction)>, item: (WidgetId, WidgetAction)) {
+    match &item {
+        (WidgetId::QuickSettings, WidgetAction::SetBrightnessPercent(_)) => {
+            batch.retain(|(id, act)| {
+                !matches!(
+                    (id, act),
+                    (
+                        WidgetId::QuickSettings,
+                        WidgetAction::SetBrightnessPercent(_)
+                    )
+                )
+            });
+        }
+        (WidgetId::Audio, WidgetAction::SetVolumePercent(_)) => {
+            batch.retain(|(id, act)| {
+                !matches!(
+                    (id, act),
+                    (WidgetId::Audio, WidgetAction::SetVolumePercent(_))
+                )
+            });
+        }
+        _ => {}
+    }
+    batch.push(item);
+}
+
 fn poll_group(
     registry: &mut WidgetRegistry,
     ids: &[WidgetId],
@@ -164,5 +209,54 @@ fn poll_group(
         for (id, snap) in updates {
             guard.insert(id, snap);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drain_and_coalesce_keeps_latest_slider_values_and_preserves_other_actions() {
+        let (tx, rx) = mpsc::channel();
+        let first = (
+            WidgetId::QuickSettings,
+            WidgetAction::SetBrightnessPercent(20.0),
+        );
+        tx.send((
+            WidgetId::QuickSettings,
+            WidgetAction::SetBrightnessPercent(35.0),
+        ))
+        .expect("send");
+        tx.send((WidgetId::QuickSettings, WidgetAction::ToggleWifi))
+            .expect("send");
+        tx.send((WidgetId::Audio, WidgetAction::SetVolumePercent(40.0)))
+            .expect("send");
+        tx.send((
+            WidgetId::QuickSettings,
+            WidgetAction::SetBrightnessPercent(80.0),
+        ))
+        .expect("send");
+        tx.send((WidgetId::Audio, WidgetAction::SetVolumePercent(65.0)))
+            .expect("send");
+
+        let batch = drain_and_coalesce_actions(first, &rx);
+        assert_eq!(batch.len(), 3);
+        assert!(matches!(
+            batch[0],
+            (WidgetId::QuickSettings, WidgetAction::ToggleWifi)
+        ));
+        assert!(matches!(
+            batch[1],
+            (
+                WidgetId::QuickSettings,
+                WidgetAction::SetBrightnessPercent(v)
+            ) if (v - 80.0).abs() < f32::EPSILON
+        ));
+        assert!(matches!(
+            batch[2],
+            (WidgetId::Audio, WidgetAction::SetVolumePercent(v))
+                if (v - 65.0).abs() < f32::EPSILON
+        ));
     }
 }

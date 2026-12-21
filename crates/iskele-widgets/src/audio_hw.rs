@@ -30,8 +30,17 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
+use zbus::proxy::CacheProperties;
 
 const BACKLIGHT_CLASS: &str = "/sys/class/backlight";
+const BRIGHTNESS_DBUS_TIMEOUT: Duration = Duration::from_millis(750);
+const LOGIND_SERVICE: &str = "org.freedesktop.login1";
+const LOGIND_SESSION_AUTO_PATH: &str = "/org/freedesktop/login1/session/auto";
+const LOGIND_SESSION_IFACE: &str = "org.freedesktop.login1.Session";
+const CINNAMON_POWER_SERVICE: &str = "org.cinnamon.SettingsDaemon.Power";
+const CINNAMON_POWER_PATH: &str = "/org/cinnamon/SettingsDaemon/Power";
+const CINNAMON_POWER_SCREEN_IFACE: &str = "org.cinnamon.SettingsDaemon.Power.Screen";
 
 // --- Audio -------------------------------------------------------------------
 
@@ -891,7 +900,117 @@ fn resolve(source: &impl BrightnessSource) -> Result<Option<ResolvedBrightness>>
     Ok(None)
 }
 
-/// Production backlight source: `/sys/class/backlight` and optional `ddcutil`.
+/// Convert a raw `(level, max)` backlight reading to a rounded integer percent `0..=100`.
+fn level_to_percent_u32(level: u64, max: u64) -> Option<u32> {
+    if max == 0 {
+        return None;
+    }
+    let clamped = level.min(max);
+    let pct = clamped
+        .saturating_mul(100)
+        .saturating_add(max / 2)
+        .checked_div(max)?
+        .min(100);
+    u32::try_from(pct).ok()
+}
+
+fn write_backlight_chain<FSys, FLogind, FCinnamon, FBctl>(
+    try_sysfs: FSys,
+    try_logind: FLogind,
+    try_cinnamon: FCinnamon,
+    try_brightnessctl: FBctl,
+) -> Result<()>
+where
+    FSys: FnOnce() -> Result<()>,
+    FLogind: FnOnce() -> Result<()>,
+    FCinnamon: FnOnce() -> Result<()>,
+    FBctl: FnOnce() -> Result<()>,
+{
+    let sysfs_err = match try_sysfs() {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    let logind_err = match try_logind() {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    let cinnamon_err = match try_cinnamon() {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    let bctl_err = match try_brightnessctl() {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    Err(widget_err(format!(
+        "brightness: failed to write backlight (sysfs: {sysfs_err}; logind: {logind_err}; cinnamon: {cinnamon_err}; brightnessctl: {bctl_err})"
+    )))
+}
+
+fn write_backlight_logind(name: &str, level: u64) -> Result<()> {
+    let level_u32 =
+        u32::try_from(level).map_err(|_| widget_err("brightness: level exceeds u32"))?;
+    zbus::block_on(async {
+        let conn = zbus::connection::Builder::system()
+            .method_timeout(BRIGHTNESS_DBUS_TIMEOUT)
+            .build()
+            .await?;
+        let proxy = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&conn)
+            .destination(LOGIND_SERVICE)
+            .path(LOGIND_SESSION_AUTO_PATH)
+            .interface(LOGIND_SESSION_IFACE)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        proxy
+            .call::<_, _, ()>("SetBrightness", &("backlight", name, level_u32))
+            .await
+    })
+    .map_err(|err| widget_err(format!("logind SetBrightness failed: {err}")))
+}
+
+fn write_backlight_cinnamon(name: &str, level: u64) -> Result<()> {
+    let max_path = Path::new(BACKLIGHT_CLASS).join(name).join("max_brightness");
+    let max =
+        read_level(&max_path)?.ok_or_else(|| widget_err("brightness: max_brightness not found"))?;
+    let pct = level_to_percent_u32(level, max)
+        .ok_or_else(|| widget_err("brightness: max brightness is zero"))?;
+    zbus::block_on(async {
+        let conn = zbus::connection::Builder::session()
+            .method_timeout(BRIGHTNESS_DBUS_TIMEOUT)
+            .build()
+            .await?;
+        let proxy = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&conn)
+            .destination(CINNAMON_POWER_SERVICE)
+            .path(CINNAMON_POWER_PATH)
+            .interface(CINNAMON_POWER_SCREEN_IFACE)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        let _new_pct: u32 = proxy.call("SetPercentage", &(pct,)).await?;
+        Ok::<(), zbus::Error>(())
+    })
+    .map_err(|err| widget_err(format!("cinnamon SetPercentage failed: {err}")))
+}
+
+fn write_backlight_brightnessctl(name: &str, level: u64) -> Result<()> {
+    if !program_on_path("brightnessctl") {
+        return Err(widget_err("brightnessctl is not on PATH"));
+    }
+    run_status(
+        "brightnessctl",
+        &[
+            "-q".to_owned(),
+            "-d".to_owned(),
+            name.to_owned(),
+            "set".to_owned(),
+            level.to_string(),
+        ],
+    )
+}
+
+/// Production backlight source: `/sys/class/backlight` with D-Bus and `brightnessctl`
+/// fallbacks plus optional `ddcutil`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemBrightness;
 
@@ -947,10 +1066,17 @@ impl BrightnessSource for SystemBrightness {
             return Err(widget_err("brightness: backlight name is not usable"));
         }
         let path = Path::new(BACKLIGHT_CLASS).join(name).join("brightness");
-        fs::write(&path, format!("{level}\n")).map_err(|source| IskeleError::Io {
-            path: Some(path),
-            source,
-        })
+        write_backlight_chain(
+            || {
+                fs::write(&path, format!("{level}\n")).map_err(|source| IskeleError::Io {
+                    path: Some(path),
+                    source,
+                })
+            },
+            || write_backlight_logind(name, level),
+            || write_backlight_cinnamon(name, level),
+            || write_backlight_brightnessctl(name, level),
+        )
     }
 
     fn ddcutil_brightness(&self) -> Result<Option<(u64, u64)>> {
@@ -1979,6 +2105,95 @@ VCP code 0x10 (Brightness                    ): current value =    42, max value
         let missing = BrightnessHelper::new(FakeBrightness::default());
         assert_eq!(missing.percent().expect("none"), None);
         assert!(missing.set_percent(10.0).is_err());
+    }
+
+    #[test]
+    fn level_to_percent_u32_rounds_clamps_and_rejects_zero_max() {
+        assert_eq!(level_to_percent_u32(0, 100), Some(0));
+        assert_eq!(level_to_percent_u32(500, 1000), Some(50));
+        assert_eq!(level_to_percent_u32(60691, 96000), Some(63));
+        assert_eq!(level_to_percent_u32(2, 3), Some(67));
+        assert_eq!(level_to_percent_u32(150, 100), Some(100));
+        assert_eq!(level_to_percent_u32(50, 0), None);
+    }
+
+    #[test]
+    fn write_backlight_chain_prefers_sysfs_and_walks_fallbacks() {
+        let called = Arc::new(Mutex::new(Vec::<&str>::new()));
+        let rec = |label: &'static str, ok: bool, log: Arc<Mutex<Vec<&'static str>>>| {
+            move || {
+                log.lock().expect("log").push(label);
+                if ok {
+                    Ok(())
+                } else {
+                    Err(widget_err(format!("{label} denied")))
+                }
+            }
+        };
+
+        // 1. sysfs succeeds -> no fallbacks called.
+        write_backlight_chain(
+            rec("sysfs", true, Arc::clone(&called)),
+            rec("logind", true, Arc::clone(&called)),
+            rec("cinnamon", true, Arc::clone(&called)),
+            rec("bctl", true, Arc::clone(&called)),
+        )
+        .expect("sysfs ok");
+        assert_eq!(*called.lock().expect("log"), vec!["sysfs"]);
+
+        // 2. sysfs fails -> logind succeeds.
+        called.lock().expect("log").clear();
+        write_backlight_chain(
+            rec("sysfs", false, Arc::clone(&called)),
+            rec("logind", true, Arc::clone(&called)),
+            rec("cinnamon", true, Arc::clone(&called)),
+            rec("bctl", true, Arc::clone(&called)),
+        )
+        .expect("logind ok");
+        assert_eq!(*called.lock().expect("log"), vec!["sysfs", "logind"]);
+
+        // 3. sysfs + logind fail -> cinnamon succeeds.
+        called.lock().expect("log").clear();
+        write_backlight_chain(
+            rec("sysfs", false, Arc::clone(&called)),
+            rec("logind", false, Arc::clone(&called)),
+            rec("cinnamon", true, Arc::clone(&called)),
+            rec("bctl", true, Arc::clone(&called)),
+        )
+        .expect("cinnamon ok");
+        assert_eq!(
+            *called.lock().expect("log"),
+            vec!["sysfs", "logind", "cinnamon"]
+        );
+
+        // 4. sysfs + logind + cinnamon fail -> brightnessctl succeeds.
+        called.lock().expect("log").clear();
+        write_backlight_chain(
+            rec("sysfs", false, Arc::clone(&called)),
+            rec("logind", false, Arc::clone(&called)),
+            rec("cinnamon", false, Arc::clone(&called)),
+            rec("bctl", true, Arc::clone(&called)),
+        )
+        .expect("bctl ok");
+        assert_eq!(
+            *called.lock().expect("log"),
+            vec!["sysfs", "logind", "cinnamon", "bctl"]
+        );
+
+        // 5. all fail -> combined error mentions every backend.
+        called.lock().expect("log").clear();
+        let err = write_backlight_chain(
+            rec("sysfs", false, Arc::clone(&called)),
+            rec("logind", false, Arc::clone(&called)),
+            rec("cinnamon", false, Arc::clone(&called)),
+            rec("bctl", false, Arc::clone(&called)),
+        )
+        .expect_err("all fail");
+        let msg = err.to_string();
+        assert!(msg.contains("sysfs denied"));
+        assert!(msg.contains("logind denied"));
+        assert!(msg.contains("cinnamon denied"));
+        assert!(msg.contains("bctl denied"));
     }
 
     const SETXKBMAP_QUERY: &str = "\
