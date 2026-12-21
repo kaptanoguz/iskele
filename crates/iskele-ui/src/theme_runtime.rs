@@ -473,6 +473,23 @@ popover.iskele-popover > contents {
     background-color: alpha(@iskele_accent, 0.14);
     border-color: alpha(@iskele_accent, 0.50);
 }
+
+.iskele-flyout button.iskele-theme-chip {
+    background-color: alpha(@iskele_text_primary, 0.05);
+    border: 1px solid alpha(@iskele_text_primary, 0.10);
+    border-radius: 10px;
+    padding: 5px 8px;
+}
+
+.iskele-flyout button.iskele-theme-chip:hover {
+    background-color: alpha(@iskele_accent, 0.14);
+    border-color: alpha(@iskele_accent, 0.45);
+}
+
+.iskele-flyout button.iskele-theme-chip-active {
+    background-color: alpha(@iskele_accent, 0.22);
+    border: 1px solid @iskele_accent;
+}
 ";
 
 /// Resolved RGB palette derived from the active [`ThemeDefinition`] for Cairo rendering.

@@ -123,6 +123,26 @@ pub fn open_uri_xdg(uri: &str) -> Result<()> {
     spawn_detached(&mut cmd)
 }
 
+/// Opens the desktop Calendar application (Linux Mint XApp Calendar or common fallbacks).
+pub fn open_calendar_app() -> Result<()> {
+    let candidates: &[(&str, &[&str])] = &[
+        ("clockenstein-calendar", &[]),
+        ("gnome-calendar", &[]),
+        ("korganizer", &[]),
+        ("cinnamon-settings", &["calendar"]),
+    ];
+    let mut last_err = None;
+    for &(prog, args) in candidates {
+        let mut cmd = Command::new(prog);
+        cmd.args(args);
+        match spawn_detached(&mut cmd) {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| IskeleError::NotFound("no calendar app found".to_owned())))
+}
+
 fn spawn_detached(cmd: &mut Command) -> Result<()> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())

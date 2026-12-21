@@ -1,6 +1,8 @@
 //! Interactive GTK 4.14 popover flyouts for previews, Jump Lists, stacks, trash, and widgets.
 
-use crate::launcher::{launch_desktop_action, launch_desktop_app, open_path_xdg, open_uri_xdg};
+use crate::launcher::{
+    launch_desktop_action, launch_desktop_app, open_calendar_app, open_path_xdg, open_uri_xdg,
+};
 use crate::theme_runtime::ThemeCairoColors;
 use crate::widget_worker::WidgetWorker;
 use gtk4::cairo;
@@ -17,11 +19,19 @@ use iskele_core::{
 use iskele_desktop::{FreedesktopTrash, StackOptions, StackSort, list_folder};
 use iskele_theme::DefaultThemeProvider;
 use iskele_x11::X11Shell;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+static OPEN_POPOVERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns `true` while any İskele flyout or context-menu popover is currently open.
+pub fn has_open_popover() -> bool {
+    OPEN_POPOVERS.load(Ordering::Relaxed) > 0
+}
 
 fn styled_popover(
     anchor: &impl IsA<gtk4::Widget>,
@@ -69,9 +79,32 @@ fn styled_popover(
     card.append(&inner);
     pop.set_child(Some(&card));
 
+    // Track open popovers so AutoHide/IntelliHide never hides the dock while a menu is open.
+    let counted = Rc::new(Cell::new(false));
+    let counted_map = Rc::clone(&counted);
+    pop.connect_map(move |_| {
+        if !counted_map.replace(true) {
+            OPEN_POPOVERS.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let counted_unmap = Rc::clone(&counted);
+    pop.connect_unmap(move |_| {
+        if counted_unmap.replace(false) {
+            let _ = OPEN_POPOVERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some(n.saturating_sub(1))
+            });
+        }
+    });
+
     // Defer unparenting to idle so GTK finishes internal popdown/autohide callbacks first.
     let pop_weak = pop.downgrade();
+    let counted_closed = Rc::clone(&counted);
     pop.connect_closed(move |_| {
+        if counted_closed.replace(false) {
+            let _ = OPEN_POPOVERS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some(n.saturating_sub(1))
+            });
+        }
         let pw = pop_weak.clone();
         glib::idle_add_local_once(move || {
             if let Some(p) = pw.upgrade()
@@ -1090,7 +1123,7 @@ pub fn show_widget_flyout_with_context<S: std::hash::BuildHasher>(
     match widget_id {
         WidgetId::Clock => {
             inner.set_width_request(300);
-            build_clock_flyout(&inner, snapshots.get(&WidgetId::Clock));
+            build_clock_flyout(&inner, snapshots.get(&WidgetId::Clock), &pop);
         }
         WidgetId::DayProgress => {
             inner.set_width_request(340);
@@ -1175,7 +1208,7 @@ pub fn show_dock_context_menu(
     ctx: &DockMenuContext,
 ) {
     let (pop, inner) = styled_popover(anchor, pointing_to, position);
-    inner.set_width_request(296);
+    inner.set_width_request(310);
 
     let header_row = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Horizontal)
@@ -1229,41 +1262,82 @@ pub fn show_dock_context_menu(
     }
     appearance_card.append(&surface_row);
 
-    // 1-click Theme swatch row
+    // 1-click Theme mini-preview grid (2 columns × 3 rows)
     add_muted(&appearance_card, "Color Theme");
-    let theme_row = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(6)
-        .halign(gtk4::Align::Start)
+    let theme_grid = gtk4::Grid::builder()
+        .column_spacing(6)
+        .row_spacing(6)
+        .column_homogeneous(true)
         .build();
-    for theme in DefaultThemeProvider.builtin_themes() {
+    for (idx, theme) in DefaultThemeProvider
+        .builtin_themes()
+        .into_iter()
+        .enumerate()
+    {
+        let is_active = ctx.theme_id == theme.id;
         let btn = gtk4::Button::new();
-        btn.add_css_class("iskele-swatch-btn");
-        if ctx.theme_id == theme.id {
-            btn.add_css_class("iskele-swatch-btn-active");
+        btn.add_css_class("iskele-theme-chip");
+        if is_active {
+            btn.add_css_class("iskele-theme-chip-active");
         }
         btn.set_tooltip_text(Some(&theme.name));
-        let bg_hex = theme.palette.dock_bg.clone();
-        let accent_hex = theme.palette.accent.clone();
-        let dot = gtk4::DrawingArea::builder()
-            .content_width(18)
-            .content_height(18)
+
+        let row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(7)
+            .valign(gtk4::Align::Center)
             .build();
-        dot.set_draw_func(move |_da, cr, w, h| {
-            let cx = f64::from(w) * 0.5;
-            let cy = f64::from(h) * 0.5;
-            let (r, g, b) = parse_hex_rgb(&bg_hex).unwrap_or((0.1, 0.12, 0.16));
-            cr.new_path();
-            cr.set_source_rgb(r, g, b);
-            cr.arc(cx, cy, 8.0, 0.0, std::f64::consts::TAU);
-            let _ = cr.fill();
-            let (ar, ag, ab) = parse_hex_rgb(&accent_hex).unwrap_or((0.3, 0.64, 1.0));
-            cr.new_path();
-            cr.set_source_rgb(ar, ag, ab);
-            cr.arc(cx + 2.5, cy + 2.5, 3.5, 0.0, std::f64::consts::TAU);
-            let _ = cr.fill();
+
+        let bg_rgb = parse_hex_rgb(&theme.palette.dock_bg).unwrap_or((0.08, 0.10, 0.14));
+        let accent_rgb = parse_hex_rgb(&theme.palette.accent).unwrap_or((0.30, 0.64, 1.0));
+        let sec_rgb = parse_hex_rgb(&theme.palette.indicator_running).unwrap_or((0.54, 0.71, 0.97));
+        let text_rgb = parse_hex_rgb(&theme.palette.text_primary).unwrap_or((0.95, 0.96, 0.98));
+        let is_dark = theme.is_dark;
+
+        let preview = gtk4::DrawingArea::builder()
+            .content_width(32)
+            .content_height(20)
+            .valign(gtk4::Align::Center)
+            .build();
+        preview.set_draw_func(move |_da, cr, w, h| {
+            draw_theme_mini_dock(
+                cr,
+                f64::from(w),
+                f64::from(h),
+                bg_rgb,
+                accent_rgb,
+                sec_rgb,
+                text_rgb,
+                is_dark,
+            );
         });
-        btn.set_child(Some(&dot));
+        row.append(&preview);
+
+        let short_name = match theme.id.as_str() {
+            "midnight-glass" => "Midnight",
+            "frosted-light" => "Frosted",
+            "mint-graphite" => "Mint",
+            "nordic-slate" => "Nordic",
+            "solar-amber" => "Amber",
+            "oled-obsidian" => "OLED",
+            _ => theme.name.as_str(),
+        };
+        let lbl = gtk4::Label::builder()
+            .label(short_name)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
+        lbl.add_css_class("iskele-wcard-title");
+        row.append(&lbl);
+
+        if is_active {
+            let check = gtk4::Image::from_icon_name("object-select-symbolic");
+            check.set_pixel_size(12);
+            row.append(&check);
+        }
+
+        btn.set_child(Some(&row));
         let tid = theme.id.clone();
         let pop_t = pop.clone();
         let cb = Rc::clone(&ctx.on_set_theme);
@@ -1271,9 +1345,11 @@ pub fn show_dock_context_menu(
             cb(tid.clone());
             pop_t.popdown();
         });
-        theme_row.append(&btn);
+        let col = i32::try_from(idx % 2).unwrap_or(0);
+        let grid_row = i32::try_from(idx / 2).unwrap_or(0);
+        theme_grid.attach(&btn, col, grid_row, 1, 1);
     }
-    appearance_card.append(&theme_row);
+    appearance_card.append(&theme_grid);
 
     // 1-click Visibility row
     add_muted(&appearance_card, "Visibility");
@@ -1396,6 +1472,17 @@ fn make_seg_icon_button(icon_name: &str, label: &str) -> gtk4::Button {
     btn
 }
 
+fn set_iconic_row_label(btn: &gtk4::Button, text: &str) {
+    if let Some(row) = btn.child()
+        && let Some(img) = row.first_child()
+        && let Some(lbl) = img
+            .next_sibling()
+            .and_then(|w| w.downcast::<gtk4::Label>().ok())
+    {
+        lbl.set_text(text);
+    }
+}
+
 fn set_css_active(widget: &impl IsA<gtk4::Widget>, class: &str, active: bool) {
     if active {
         widget.add_css_class(class);
@@ -1487,28 +1574,127 @@ fn dash_card(spacing: i32) -> gtk4::Box {
     card
 }
 
-fn build_clock_flyout(inner: &gtk4::Box, snap: Option<&WidgetSnapshot>) {
-    let header_card = dash_card(2);
+#[allow(clippy::too_many_arguments)]
+fn draw_theme_mini_dock(
+    cr: &cairo::Context,
+    w: f64,
+    h: f64,
+    bg: (f64, f64, f64),
+    accent: (f64, f64, f64),
+    secondary: (f64, f64, f64),
+    text: (f64, f64, f64),
+    is_dark: bool,
+) {
+    // Soft rounded pill representing a miniature dock surface.
+    draw_pill_path(cr, 0.5, 0.5, w - 1.0, h - 1.0, 5.5);
+    let grad = cairo::LinearGradient::new(0.0, 0.0, 0.0, h);
+    let lift = if is_dark { 0.09 } else { 0.03 };
+    grad.add_color_stop_rgb(
+        0.0,
+        (bg.0 + lift).min(1.0),
+        (bg.1 + lift).min(1.0),
+        (bg.2 + lift).min(1.0),
+    );
+    grad.add_color_stop_rgb(1.0, bg.0, bg.1, bg.2);
+    let _ = cr.set_source(&grad);
+    let _ = cr.fill_preserve();
+
+    // Subtle crisp outer border matching polarity.
+    if is_dark {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.24);
+    } else {
+        cr.set_source_rgba(text.0, text.1, text.2, 0.22);
+    }
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+
+    // Top specular glass hairline inside pill.
+    cr.new_path();
+    cr.move_to(5.0, 1.8);
+    cr.line_to(w - 5.0, 1.8);
+    cr.set_source_rgba(1.0, 1.0, 1.0, if is_dark { 0.22 } else { 0.72 });
+    cr.set_line_width(0.8);
+    let _ = cr.stroke();
+
+    // Three miniature rounded dock icon tiles.
+    let tile_w = 5.5;
+    let tile_h = 5.5;
+    let y = 5.5;
+    let cols = [
+        (5.5, text, 0.70),
+        (13.25, accent, 0.95),
+        (21.0, secondary, 0.85),
+    ];
+    for (x, rgb, alpha) in cols {
+        draw_pill_path(cr, x, y, tile_w, tile_h, 1.6);
+        cr.set_source_rgba(rgb.0, rgb.1, rgb.2, alpha);
+        let _ = cr.fill();
+    }
+
+    // Crisp accent indicator bar along the bottom center.
+    draw_pill_path(cr, 11.0, h - 4.2, 10.0, 1.8, 0.9);
+    cr.set_source_rgba(accent.0, accent.1, accent.2, 0.95);
+    let _ = cr.fill();
+    cr.new_path();
+}
+
+fn build_clock_flyout(inner: &gtk4::Box, snap: Option<&WidgetSnapshot>, pop: &gtk4::Popover) {
+    let header_card = dash_card(4);
+    let header_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+    let text_col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(1)
+        .hexpand(true)
+        .build();
     if let Some(WidgetSnapshot::Clock(c)) = snap {
         let time_lbl = gtk4::Label::builder()
             .label(&c.formatted_time)
             .xalign(0.0)
             .build();
         time_lbl.add_css_class("iskele-dash-big");
-        header_card.append(&time_lbl);
+        text_col.append(&time_lbl);
 
         let date_lbl = gtk4::Label::builder()
             .label(format!("{} · {}", c.weekday, c.formatted_date))
             .xalign(0.0)
             .build();
         date_lbl.add_css_class("iskele-flyout-muted");
-        header_card.append(&date_lbl);
+        text_col.append(&date_lbl);
     } else {
-        add_title(&header_card, "Clock & Calendar");
+        add_title(&text_col, "Clock & Calendar");
     }
+
+    let open_cal_btn = make_seg_icon_button("x-office-calendar-symbolic", "Calendar");
+    open_cal_btn.set_valign(gtk4::Align::Center);
+    open_cal_btn.set_tooltip_text(Some("Open Calendar app"));
+    let pop_btn = pop.clone();
+    open_cal_btn.connect_clicked(move |_| {
+        let _ = open_calendar_app();
+        pop_btn.popdown();
+    });
+
+    header_row.append(&text_col);
+    header_row.append(&open_cal_btn);
+    header_card.append(&header_row);
     inner.append(&header_card);
 
     let cal = gtk4::Calendar::new();
+    let cal_click = gtk4::GestureClick::builder().button(1).build();
+    let cal_pick = cal.clone();
+    let pop_cal = pop.clone();
+    cal_click.connect_released(move |_g, _n, x, y| {
+        if let Some(target) = cal_pick.pick(x, y, gtk4::PickFlags::DEFAULT)
+            && let Some(lbl) = target.downcast_ref::<gtk4::Label>()
+            && !lbl.has_css_class("day-name")
+        {
+            let _ = open_calendar_app();
+            pop_cal.popdown();
+        }
+    });
+    cal.add_controller(cal_click);
     inner.append(&cal);
 }
 
@@ -2011,19 +2197,72 @@ fn build_quick_settings_flyout<S: std::hash::BuildHasher>(
 
         if let Some(bright) = qs.brightness_percent {
             toggles_card.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
-            add_muted(&toggles_card, &format!("Brightness · {bright:.0}%"));
+            let bright_lbl = gtk4::Label::builder()
+                .label(format!("Brightness · {bright:.0}%"))
+                .xalign(0.0)
+                .build();
+            bright_lbl.add_css_class("iskele-flyout-muted");
+            toggles_card.append(&bright_lbl);
             let scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 5.0, 100.0, 5.0);
             scale.set_value(f64::from(bright));
             let wb = Rc::clone(worker);
+            let bl = bright_lbl.clone();
             scale.connect_value_changed(move |s| {
+                let val = s.value();
+                bl.set_text(&format!("Brightness · {val:.0}%"));
                 wb.dispatch(
                     WidgetId::QuickSettings,
-                    WidgetAction::SetBrightnessPercent(s.value() as f32),
+                    WidgetAction::SetBrightnessPercent(val as f32),
                 );
             });
             toggles_card.append(&scale);
         }
         inner.append(&toggles_card);
+
+        // Refresh toggle button states in-place while the popover remains open.
+        let pop_weak = pop.downgrade();
+        let w_poll = Rc::clone(worker);
+        let wifi_ref = wifi_btn;
+        let bt_ref = bt_btn;
+        let dnd_ref = dnd_btn;
+        glib::timeout_add_local(Duration::from_millis(600), move || {
+            let Some(p) = pop_weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if !p.is_visible() {
+                return glib::ControlFlow::Break;
+            }
+            if let Some(WidgetSnapshot::QuickSettings(q)) =
+                w_poll.snapshot_map().get(&WidgetId::QuickSettings)
+            {
+                let wifi_text = match &q.wifi_ssid {
+                    Some(ssid) if q.wifi_enabled => format!("Wi-Fi · {ssid}"),
+                    _ if q.wifi_enabled => "Wi-Fi · On".to_owned(),
+                    _ => "Wi-Fi · Off".to_owned(),
+                };
+                set_iconic_row_label(&wifi_ref, &wifi_text);
+                set_css_active(&wifi_ref, "iskele-menu-seg-active", q.wifi_enabled);
+                set_iconic_row_label(
+                    &bt_ref,
+                    if q.bluetooth_enabled {
+                        "Bluetooth · On"
+                    } else {
+                        "Bluetooth · Off"
+                    },
+                );
+                set_css_active(&bt_ref, "iskele-menu-seg-active", q.bluetooth_enabled);
+                set_iconic_row_label(
+                    &dnd_ref,
+                    if q.dnd_enabled {
+                        "Do Not Disturb · On"
+                    } else {
+                        "Do Not Disturb · Off"
+                    },
+                );
+                set_css_active(&dnd_ref, "iskele-menu-seg-active", q.dnd_enabled);
+            }
+            glib::ControlFlow::Continue
+        });
     }
 
     if let Some(WidgetSnapshot::Battery(bat)) = snapshots.get(&WidgetId::Battery)

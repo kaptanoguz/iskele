@@ -674,7 +674,8 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
             strip.update_snapshots(&snaps);
         }
         let (w_new, h_new) = measure_widgets(&wb_widgets.borrow(), st.config.position);
-        if ((w_new - st.last_widgets_w).abs() > 2.0 || (h_new - st.last_widgets_h).abs() > 2.0)
+        if !crate::flyouts::has_open_popover()
+            && ((w_new - st.last_widgets_w).abs() > 2.0 || (h_new - st.last_widgets_h).abs() > 2.0)
             && let Some(xid) = window_xid(&win_widgets)
         {
             sync_window_geometry(
@@ -2542,9 +2543,10 @@ fn poll_visibility(
         st.monitors = mons;
         st.wallpaper_cache.invalidate();
     }
+    let popover_open = crate::flyouts::has_open_popover();
     if changed_windows {
         rebuild_slots(&mut st);
-        if let Some(xid) = window_xid(dock_win) {
+        if !popover_open && let Some(xid) = window_xid(dock_win) {
             sync_window_geometry(dock_win, xid, &mut st, &wb_rc.borrow(), da, ab);
         }
         da.queue_draw();
@@ -2594,7 +2596,7 @@ fn poll_visibility(
             expanded.contains_point(px, py)
         });
 
-    let raw_hide = if hovered_dock || at_edge || near_pill {
+    let raw_hide = if popover_open || hovered_dock || at_edge || near_pill {
         st.leave_grace_started = None;
         false
     } else if st.config.hide_for_fullscreen
