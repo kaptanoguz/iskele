@@ -4,6 +4,8 @@
 
 pub mod dock;
 pub mod flyouts;
+pub mod hover_model;
+pub mod hover_panel;
 pub mod launcher;
 pub mod onboarding;
 pub mod theme_runtime;

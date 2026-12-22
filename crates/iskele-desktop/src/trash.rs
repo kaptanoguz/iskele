@@ -9,6 +9,25 @@ use iskele_core::{Result, TrashService, TrashState};
 use crate::io_at;
 use crate::scanner::xdg_data_home;
 
+/// One file or directory currently sitting in a Freedesktop trash folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashItem {
+    /// Display name, usually the original file name.
+    pub name: String,
+    /// Name of the entry inside `files/` (may include a collision suffix).
+    pub trashed_name: String,
+    /// Absolute path of the trashed payload.
+    pub path: PathBuf,
+    /// Original location recorded in `.trashinfo`, when present.
+    pub original_path: Option<PathBuf>,
+    /// Deletion time as a Unix timestamp, or `0` when unknown.
+    pub deleted_epoch: i64,
+    /// Payload size in bytes. Directories are summed recursively.
+    pub size_bytes: u64,
+    /// Whether the payload is a directory.
+    pub is_dir: bool,
+}
+
 /// Home-directory Freedesktop trash (`~/.local/share/Trash` unless `XDG_DATA_HOME` is set).
 ///
 /// Files on the same filesystem are renamed into `files/` and described by a
@@ -98,6 +117,193 @@ impl TrashService for FreedesktopTrash {
         }
         let root = self.select_root(path)?;
         place_in_trash(&root, path, &original)
+    }
+}
+
+impl FreedesktopTrash {
+    /// Lists trashed items, newest deletion first.
+    ///
+    /// A missing trash directory yields an empty list. Entries without a
+    /// `.trashinfo` file are still returned, using filesystem metadata.
+    pub fn list_items(&self) -> Result<Vec<TrashItem>> {
+        let files = self.home.join("files");
+        if !files.exists() {
+            return Ok(Vec::new());
+        }
+        let info_dir = self.home.join("info");
+        let mut items = Vec::new();
+        for entry in fs::read_dir(&files).map_err(|source| io_at(&files, source))? {
+            let entry = entry.map_err(|source| io_at(&files, source))?;
+            let trashed_name = entry.file_name().to_string_lossy().into_owned();
+            if trashed_name.is_empty() {
+                continue;
+            }
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).map_err(|source| io_at(&path, source))?;
+            let is_dir = meta.is_dir() && !meta.file_type().is_symlink();
+            let info = read_trashinfo(&info_dir.join(format!("{trashed_name}.trashinfo")));
+            let original_path = info
+                .as_ref()
+                .and_then(|parsed| parsed.original_path.clone());
+            let name = original_path
+                .as_ref()
+                .and_then(|original| original.file_name())
+                .map(|value| value.to_string_lossy().into_owned())
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| trashed_name.clone());
+            let deleted_epoch = info.as_ref().map_or_else(
+                || modified_epoch(&meta),
+                |parsed| {
+                    if parsed.deleted_epoch > 0 {
+                        parsed.deleted_epoch
+                    } else {
+                        modified_epoch(&meta)
+                    }
+                },
+            );
+            items.push(TrashItem {
+                name,
+                trashed_name,
+                path,
+                original_path,
+                deleted_epoch,
+                size_bytes: sum_bytes(&entry.path()).unwrap_or(0),
+                is_dir,
+            });
+        }
+        items.sort_by(|left, right| {
+            right
+                .deleted_epoch
+                .cmp(&left.deleted_epoch)
+                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+        });
+        Ok(items)
+    }
+
+    /// Restores a trashed item to its original path, or a unique sibling if that path exists.
+    pub fn restore_item(&self, trashed_name: &str) -> Result<PathBuf> {
+        if trashed_name.is_empty()
+            || trashed_name.contains('/')
+            || trashed_name == "."
+            || trashed_name == ".."
+        {
+            return Err(iskele_core::IskeleError::NotFound(trashed_name.to_owned()));
+        }
+        let source = self.home.join("files").join(trashed_name);
+        if fs::symlink_metadata(&source).is_err() {
+            return Err(iskele_core::IskeleError::NotFound(
+                source.display().to_string(),
+            ));
+        }
+        let info_path = self
+            .home
+            .join("info")
+            .join(format!("{trashed_name}.trashinfo"));
+        let original = read_trashinfo(&info_path)
+            .and_then(|parsed| parsed.original_path)
+            .unwrap_or_else(|| {
+                dirs::home_dir()
+                    .unwrap_or_else(|| PathBuf::from("."))
+                    .join(trashed_name)
+            });
+        let destination = unique_restore_path(&original);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|source_err| io_at(parent, source_err))?;
+        }
+        fs::rename(&source, &destination).map_err(|source_err| io_at(&source, source_err))?;
+        if info_path.exists() {
+            let _ = fs::remove_file(&info_path);
+        }
+        Ok(destination)
+    }
+}
+
+struct TrashInfo {
+    original_path: Option<PathBuf>,
+    deleted_epoch: i64,
+}
+
+fn read_trashinfo(path: &Path) -> Option<TrashInfo> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut original_path = None;
+    let mut deleted_epoch = 0;
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("Path=") {
+            let decoded = percent_decode(value.trim());
+            if !decoded.is_empty() {
+                original_path = Some(PathBuf::from(decoded));
+            }
+        } else if let Some(value) = line.strip_prefix("DeletionDate=") {
+            deleted_epoch = parse_deletion_epoch(value.trim());
+        }
+    }
+    Some(TrashInfo {
+        original_path,
+        deleted_epoch,
+    })
+}
+
+fn parse_deletion_epoch(value: &str) -> i64 {
+    chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S")
+        .ok()
+        .and_then(|naive| naive.and_local_timezone(chrono::Local).single())
+        .map_or(0, |stamp| stamp.timestamp())
+}
+
+fn modified_epoch(meta: &fs::Metadata) -> i64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.mtime()
+}
+
+fn unique_restore_path(original: &Path) -> PathBuf {
+    if !original.exists() {
+        return original.to_path_buf();
+    }
+    let parent = original.parent().unwrap_or_else(|| Path::new("."));
+    let stem = original.file_stem().map_or_else(
+        || "restored".to_owned(),
+        |value| value.to_string_lossy().into_owned(),
+    );
+    let extension = original
+        .extension()
+        .map(|value| value.to_string_lossy().into_owned());
+    for index in 1..10_000 {
+        let file_name = match &extension {
+            Some(ext) if !ext.is_empty() => format!("{stem} (restored {index}).{ext}"),
+            _ => format!("{stem} (restored {index})"),
+        };
+        let candidate = parent.join(file_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{stem} (restored {})", std::process::id()))
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[index + 1]), hex_val(bytes[index + 2])) {
+                out.push((hi << 4) | lo);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -424,6 +630,32 @@ mod tests {
         assert!(state.is_empty);
         assert!(trash_root.join("files").is_dir());
         assert!(trash_root.join("info").is_dir());
+    }
+
+    #[test]
+    fn lists_and_restores_trashed_items() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let trash_root = root.path().join("Trash");
+        let trash = FreedesktopTrash::with_home(&trash_root);
+        assert!(trash.list_items().expect("empty list").is_empty());
+
+        let file = root.path().join("Kora contract – signed.pdf");
+        fs::write(&file, b"pdf-bytes").expect("file");
+        trash.move_to_trash(&file).expect("trash file");
+
+        let items = trash.list_items().expect("list");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "Kora contract – signed.pdf");
+        assert_eq!(items[0].size_bytes, 9);
+        assert!(!items[0].is_dir);
+        assert_eq!(items[0].original_path.as_deref(), Some(file.as_path()));
+        assert!(items[0].deleted_epoch > 0);
+
+        let restored = trash.restore_item(&items[0].trashed_name).expect("restore");
+        assert_eq!(restored, file);
+        assert!(file.exists());
+        assert!(trash.list_items().expect("after restore").is_empty());
+        assert!(trash.state().expect("state").is_empty);
     }
 
     #[test]

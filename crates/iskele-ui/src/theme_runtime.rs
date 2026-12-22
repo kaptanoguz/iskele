@@ -11,6 +11,51 @@ window.iskele-window {
     box-shadow: none;
 }
 
+window.iskele-hover-window {
+    background: transparent;
+    background-color: transparent;
+}
+
+.iskele-hover-panel {
+    background-color: alpha(@iskele_dock_bg, 0.82);
+    border: 1px solid alpha(@iskele_text_primary, 0.16);
+    border-radius: 16px 16px 10px 10px;
+    box-shadow: 0 10px 28px alpha(#000000, 0.38);
+}
+
+.iskele-hover-pill {
+    border-radius: 999px;
+    padding: 2px 6px;
+}
+
+.iskele-hover-row {
+    padding: 4px 2px;
+}
+
+.iskele-hover-size-hot {
+    color: #ff6b6b;
+    font-weight: 700;
+    font-size: 12px;
+}
+
+.iskele-hover-check {
+    color: #3ddc84;
+}
+
+.iskele-hover-empty:hover {
+    background-color: #e23b3b;
+    color: #ffffff;
+}
+
+.iskele-hover-summary {
+    color: @iskele_text_secondary;
+    font-size: 12px;
+}
+
+.iskele-hover-preview {
+    padding: 4px;
+}
+
 .iskele-dock-overlay {
     padding: 0;
 }
