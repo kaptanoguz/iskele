@@ -8,6 +8,7 @@ repository.workspace = true
 description = "GTK4 + gdk4-x11 floating dock surface, flyouts, previews, and top strip for iskele"
 
 [dependencies]
+chrono.workspace = true
 dirs.workspace = true
 gdk4-x11.workspace = true
 gtk4.workspace = true

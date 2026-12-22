@@ -9,6 +9,31 @@ use quick_xml::reader::Reader;
 
 use crate::matcher::{exec_basename, exec_has_basename};
 
+/// Recent files from `path`, newest first, truncated to `limit`.
+///
+/// A missing or unreadable XBEL file yields an empty list. HTTP(S) bookmarks are skipped.
+pub fn recent_files(path: &Path, limit: usize) -> Vec<RecentFile> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut files: Vec<RecentFile> = parse_xbel(&text)
+        .into_iter()
+        .filter(|bookmark| is_file_bookmark(&bookmark.href))
+        .map(bookmark_to_recent)
+        .collect();
+    files.sort_by(|left, right| {
+        right
+            .modified_epoch
+            .cmp(&left.modified_epoch)
+            .then_with(|| left.uri.cmp(&right.uri))
+    });
+    files.truncate(limit);
+    files
+}
+
 /// Recent files from `path` that belong to `app`, newest first, truncated to `limit`.
 ///
 /// A missing or unreadable XBEL file yields an empty list. Bookmarks are kept when an
@@ -391,6 +416,11 @@ mod tests {
         assert_eq!(limited.len(), 1);
         assert_eq!(limited[0].display_name, "My Notes.txt");
         assert_eq!(recent_files_for_app(&path, &firefox(), 0).len(), 0);
+
+        let all = recent_files(&path, 10);
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0].display_name, "evince.pdf");
+        assert!(all.iter().all(|file| file.uri.starts_with("file:")));
     }
 
     #[test]
