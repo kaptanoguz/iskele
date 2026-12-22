@@ -1148,17 +1148,12 @@ impl HoverPanelHost {
         let Some(xid) = window_xid(&self.window) else {
             return;
         };
-        // GTK sizes are logical pixels. X11 move/resize and the dock anchor
-        // are physical pixels, so a scale-2 screen must place the doubled size.
-        let rect = panel_screen_rect(anchor, full_w, height);
+        let rect = panel_rect(anchor, full_w, height);
         self.panel_rect.set(rect);
         let _ = self.shell.move_resize_window(xid, rect);
         let _ = self.shell.raise_dock_window(xid);
         if anchor.position == DockPosition::Bottom {
-            set_hover_join_span(Some((
-                rect.x,
-                rect.x + i32::try_from(rect.width).unwrap_or(full_w),
-            )));
+            set_hover_join_span(Some((rect.x, rect.x + full_w)));
         } else {
             set_hover_join_span(None);
         }
@@ -1244,15 +1239,6 @@ fn apply_join_margins(card: &gtk4::Box, position: DockPosition) {
             card.set_margin_bottom(FLARE_PX);
         }
     }
-}
-
-fn panel_screen_rect(anchor: HoverAnchor, logical_w: i32, logical_h: i32) -> Rect {
-    let scale = anchor.glass.scale.max(1);
-    panel_rect(
-        anchor,
-        logical_w.saturating_mul(scale),
-        logical_h.saturating_mul(scale),
-    )
 }
 
 fn panel_rect(anchor: HoverAnchor, width: i32, height: i32) -> Rect {
@@ -1665,7 +1651,7 @@ mod tests {
         let (width, height) = panel_window_size(PANEL_WIDTH, 180, DockPosition::Bottom);
         assert_eq!(width, PANEL_WIDTH + FLARE_PX * 2);
         assert_eq!(height, 180 + FLARE_PX);
-        let rect = panel_screen_rect(anchor, width, height);
+        let rect = panel_rect(anchor, width, height);
         assert_eq!(
             rect.y + i32::try_from(rect.height).unwrap(),
             anchor.pill_top_y + JOIN_OVERLAP_PX
@@ -1674,34 +1660,9 @@ mod tests {
     }
 
     #[test]
-    fn scaled_panel_uses_physical_pixels_and_stays_above_the_dock() {
-        let mut anchor = anchor();
-        anchor.glass.scale = 2;
-        anchor.pill_top_y = 1524;
-        anchor.pill_left_x = 200;
-        anchor.pill_right_x = 2200;
-        anchor.icon_center_x = 900;
-        anchor.monitor = Rect {
-            x: 0,
-            y: 0,
-            width: 2520,
-            height: 1680,
-        };
-        let (logical_w, logical_h) = panel_window_size(PANEL_WIDTH, 400, DockPosition::Bottom);
-        let rect = panel_screen_rect(anchor, logical_w, logical_h);
-        assert_eq!(rect.width, u32::try_from(logical_w * 2).unwrap());
-        assert_eq!(rect.height, u32::try_from(logical_h * 2).unwrap());
-        assert_eq!(
-            rect.y + i32::try_from(rect.height).unwrap(),
-            anchor.pill_top_y + JOIN_OVERLAP_PX
-        );
-        assert!(rect.y + i32::try_from(rect.height).unwrap() < 1680);
-    }
-
-    #[test]
     fn panel_input_stops_above_the_dock_icons() {
         let anchor = anchor();
-        let rect = panel_screen_rect(anchor, 368, 270);
+        let rect = panel_rect(anchor, 368, 270);
         let input = panel_input_rect(anchor, rect);
         assert_eq!(input.y, 0);
         assert_eq!(
