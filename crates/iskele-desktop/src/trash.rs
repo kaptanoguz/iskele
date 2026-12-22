@@ -637,7 +637,10 @@ mod tests {
         let root = tempfile::tempdir().expect("tempdir");
         let trash_root = root.path().join("Trash");
         let trash = FreedesktopTrash::with_home(&trash_root);
-        assert!(trash.list_items().expect("empty list").is_empty());
+        assert_eq!(
+            trash.list_items().expect("empty list"),
+            Vec::<TrashItem>::new()
+        );
 
         let file = root.path().join("Kora contract – signed.pdf");
         fs::write(&file, b"pdf-bytes").expect("file");
@@ -654,7 +657,10 @@ mod tests {
         let restored = trash.restore_item(&items[0].trashed_name).expect("restore");
         assert_eq!(restored, file);
         assert!(file.exists());
-        assert!(trash.list_items().expect("after restore").is_empty());
+        assert_eq!(
+            trash.list_items().expect("after restore"),
+            Vec::<TrashItem>::new()
+        );
         assert!(trash.state().expect("state").is_empty);
     }
 

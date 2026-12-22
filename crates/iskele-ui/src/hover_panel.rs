@@ -815,7 +815,7 @@ impl HoverPanelHost {
             .filter(|entry| !entry.is_dir)
             .cloned()
             .collect();
-        largest.sort_by(|left, right| right.size_bytes.cmp(&left.size_bytes));
+        largest.sort_by_key(|entry| std::cmp::Reverse(entry.size_bytes));
         if !largest.is_empty() {
             add_heading(&self.inner, "Largest");
             for entry in largest.into_iter().take(3) {
