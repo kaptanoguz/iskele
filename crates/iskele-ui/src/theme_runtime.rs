@@ -11,54 +11,6 @@ window.iskele-window {
     box-shadow: none;
 }
 
-window.iskele-hover-window {
-    background: transparent;
-    background-color: transparent;
-}
-
-.iskele-hover-panel,
-.iskele-hover-panel.iskele-flyout {
-    background: transparent;
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
-    padding: 0;
-}
-
-.iskele-hover-pill {
-    padding: 2px 6px;
-}
-
-.iskele-hover-row {
-    padding: 4px 2px;
-}
-
-.iskele-hover-size-hot {
-    color: #ff6b6b;
-    font-weight: 700;
-    font-size: 12px;
-}
-
-.iskele-hover-check {
-    color: #3ddc84;
-}
-
-.iskele-hover-empty:hover {
-    background-color: #e23b3b;
-    color: #ffffff;
-}
-
-.iskele-hover-summary {
-    color: @iskele_text_secondary;
-    font-size: 12px;
-}
-
-.iskele-hover-preview {
-    padding: 4px;
-}
-
 .iskele-dock-overlay {
     padding: 0;
 }
