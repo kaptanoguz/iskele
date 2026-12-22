@@ -156,9 +156,7 @@ pub(crate) fn xdg_data_dirs() -> Vec<PathBuf> {
     ]
 }
 
-/// Path of the Freedesktop recently-used bookmarks file.
-#[must_use]
-pub fn default_recent_file() -> PathBuf {
+pub(crate) fn default_recent_file() -> PathBuf {
     xdg_data_home()
         .unwrap_or_else(|| PathBuf::from(".local/share"))
         .join("recently-used.xbel")

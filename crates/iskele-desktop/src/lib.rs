@@ -17,14 +17,14 @@ use iskele_core::{DesktopApp, DesktopRepository, RecentFile, Result, WindowInfo}
 
 use crate::matcher::{match_desktop_app, match_desktop_app_with_pinned, read_proc_cmdline};
 use crate::recent::recent_files_for_app;
-use crate::scanner::{current_desktop_envs, current_locale, normalize_locale, scan_applications};
+use crate::scanner::{
+    current_desktop_envs, current_locale, default_recent_file, normalize_locale, scan_applications,
+};
 
 pub use icons::FreedesktopIconResolver;
-pub use recent::recent_files;
 pub use scanner::default_application_dirs;
-pub use scanner::default_recent_file;
 pub use stacks::{StackOptions, StackSort, list_folder};
-pub use trash::{FreedesktopTrash, TrashItem};
+pub use trash::FreedesktopTrash;
 
 /// XDG application catalog backed by `.desktop` files on disk.
 ///
@@ -76,12 +76,6 @@ impl LocalDesktopRepository {
         self.cmdline_overrides.insert(pid, argv0.into());
     }
 
-    /// Recent files from the configured XBEL file, newest first.
-    #[must_use]
-    pub fn recent_files(&self, limit: usize) -> Vec<RecentFile> {
-        recent_files(&self.recent_file, limit)
-    }
-
     /// Matches `window` against scanned entries, preferring pinned desktop IDs on equal rank.
     #[must_use]
     pub fn match_window_preferring_pinned(
@@ -107,7 +101,7 @@ impl LocalDesktopRepository {
 
 impl Default for LocalDesktopRepository {
     fn default() -> Self {
-        Self::with_paths(default_application_dirs(), scanner::default_recent_file())
+        Self::with_paths(default_application_dirs(), default_recent_file())
     }
 }
 

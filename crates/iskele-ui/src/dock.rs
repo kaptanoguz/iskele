@@ -4,10 +4,6 @@ use crate::flyouts::{
     AppMenuCallbacks, DockMenuContext, show_app_group, show_app_jump_list, show_dock_context_menu,
     show_folder_stack, show_trash_popover, show_window_previews,
 };
-use crate::hover_panel::{
-    HoverAnchor, HoverFill, HoverPanelCallbacks, HoverPanelHost, OwnedPinnedKind,
-    hover_panel_is_open,
-};
 use crate::launcher::launch_desktop_app;
 use crate::theme_runtime::ThemeRuntime;
 use crate::top_strip::TopStripWindow;
@@ -25,7 +21,7 @@ use iskele_core::{
     DesktopApp, DesktopRepository, DockLayoutOutput, DockPosition, DockShell, FolderStackViewMode,
     GlassMode, HideMode, IconResolver, IconSlotInput, IskeleConfig, MagnificationConfig,
     MagnificationEngine, MonitorInfo, MultiMonitorMode, PinnedItem, Rect, SpringState,
-    TrashService, WidgetAction, WidgetId, WidgetSnapshot, WindowId, WindowInfo, WindowTracker,
+    TrashService, WidgetAction, WidgetId, WindowId, WindowInfo, WindowTracker,
 };
 use iskele_desktop::matcher::desktop_ids_match;
 use iskele_desktop::{FreedesktopIconResolver, FreedesktopTrash, LocalDesktopRepository};
@@ -488,84 +484,29 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
         draw_dock(cr, width, height, &mut st, &wb_draw.borrow());
     });
 
-    let hover_panel = Rc::new(HoverPanelHost::new(
-        app,
-        Rc::clone(&shell),
-        Rc::clone(&worker),
-        HoverPanelCallbacks {
-            on_open_settings: {
-                let app_s = app.clone();
-                let dw_s = dock_window.clone();
-                let da_s = drawing_area.clone();
-                let st_s = Rc::clone(&state);
-                let wb_s = Rc::clone(&widgets_bar);
-                let ab_s = anchor_box.clone();
-                Rc::new(move || {
-                    open_settings_dialog(&app_s, &dw_s, &da_s, &st_s, &wb_s, &ab_s);
-                })
-            },
-            on_toggle_show_desktop: {
-                let st_s = Rc::clone(&state);
-                Rc::new(move || {
-                    let _ = st_s.borrow().shell.toggle_show_desktop();
-                })
-            },
-            on_launcher: {
-                let st_s = Rc::clone(&state);
-                Rc::new(move || {
-                    st_s.borrow().shell.trigger_cinnamon_launcher();
-                })
-            },
-            on_expo: {
-                let st_s = Rc::clone(&state);
-                Rc::new(move || {
-                    st_s.borrow().shell.trigger_cinnamon_expo();
-                })
-            },
-        },
-    ));
-    hover_panel.set_apps(state.borrow().desktop_repo.apps().to_vec());
-
-    // Pointer motion for smooth magnification + hover panels.
+    // Pointer motion for smooth magnification + floating tooltip.
     let motion = gtk4::EventControllerMotion::new();
     let st_move = Rc::clone(&state);
     let da_move = drawing_area.clone();
-    let hp_move = Rc::clone(&hover_panel);
     motion.connect_motion(move |_ctrl, x, y| {
         let mut st = st_move.borrow_mut();
         st.pointer_local = Some((x, y));
         st.leave_grace_started = None;
         let win_w = f64::from(da_move.width().max(1));
         let win_h = f64::from(da_move.height().max(1));
-        let hit_slot = hit_test_slot(&st, win_w, win_h, x, y);
-        let hit = hit_slot.as_ref().map(|s| s.id.clone());
+        let hit = hit_test_slot(&st, win_w, win_h, x, y).map(|s| s.id);
         if hit != st.hovered_slot_id {
             st.hovered_slot_id = hit;
-        }
-        hp_move.cancel_close();
-        if crate::flyouts::has_open_popover() {
-            hp_move.hide_now();
-        } else if let Some(slot) = hit_slot.filter(|slot| !slot.is_separator) {
-            if let (Some(fill), Some(anchor)) = (
-                hover_fill_for_slot(&st, &slot),
-                hover_anchor_for_slot(&st, &da_move, &slot.id),
-            ) {
-                hp_move.hover_slot(fill, anchor);
-            }
-        } else {
-            hp_move.schedule_close();
         }
         da_move.queue_draw();
     });
 
     let st_leave = Rc::clone(&state);
     let da_leave = drawing_area.clone();
-    let hp_leave = Rc::clone(&hover_panel);
     motion.connect_leave(move |_| {
         let mut st = st_leave.borrow_mut();
         st.pointer_local = None;
         st.hovered_slot_id = None;
-        hp_leave.schedule_close();
         da_leave.queue_draw();
     });
     drawing_area.add_controller(motion);
@@ -574,9 +515,7 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
     let left_click = gtk4::GestureClick::builder().button(1).build();
     let st_lclick = Rc::clone(&state);
     let da_lclick = drawing_area.clone();
-    let hp_lclick = Rc::clone(&hover_panel);
     left_click.connect_pressed(move |_g, _n, x, y| {
-        hp_lclick.hide_now();
         handle_left_click(&st_lclick, &da_lclick, x, y);
     });
     drawing_area.add_controller(left_click);
@@ -615,9 +554,7 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
     let wb_rclick = Rc::clone(&widgets_bar);
     let ab_rclick = anchor_box.clone();
     let app_rclick = app.clone();
-    let hp_rclick = Rc::clone(&hover_panel);
     right_click.connect_pressed(move |_g, _n, x, y| {
-        hp_rclick.hide_now();
         handle_right_click(
             &app_rclick,
             &win_rclick,
@@ -739,7 +676,6 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
         }
         let (w_new, h_new) = measure_widgets(&wb_widgets.borrow(), st.config.position);
         if !crate::flyouts::has_open_popover()
-            && !hover_panel_is_open()
             && ((w_new - st.last_widgets_w).abs() > 2.0 || (h_new - st.last_widgets_h).abs() > 2.0)
             && let Some(xid) = window_xid(&win_widgets)
         {
@@ -1929,7 +1865,6 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
         && st.config.position == DockPosition::Bottom
         && let Some((label, cx, icon_top_y)) = hovered_tooltip
         && !label.is_empty()
-        && !hover_panel_is_open()
     {
         draw_hover_tooltip(cr, &label, cx, icon_top_y - 8.0, w);
     }
@@ -2643,7 +2578,7 @@ fn poll_visibility(
         st.monitors = mons;
         st.wallpaper_cache.invalidate();
     }
-    let popover_open = crate::flyouts::has_open_popover() || hover_panel_is_open();
+    let popover_open = crate::flyouts::has_open_popover();
     if changed_windows {
         rebuild_slots(&mut st);
         if !popover_open && let Some(xid) = window_xid(dock_win) {
@@ -2750,118 +2685,6 @@ fn poll_visibility(
         }
         da.queue_draw();
     }
-}
-
-fn hover_fill_for_slot(st: &SharedState, slot: &DockSlotModel) -> Option<HoverFill> {
-    if slot.is_separator {
-        return None;
-    }
-    let desktop_id = match &slot.kind {
-        DockItemKind::Pinned(PinnedItem::App { desktop_id }) => Some(desktop_id.clone()),
-        DockItemKind::RunningApp { desktop_id } => desktop_id.clone(),
-        DockItemKind::Pinned(_) => None,
-    };
-    let app = desktop_id
-        .as_deref()
-        .and_then(|id| st.desktop_repo.find_by_id(id))
-        .cloned();
-    let recent = app
-        .as_ref()
-        .map_or_else(Vec::new, |entry| st.desktop_repo.recent_files_for(entry, 8));
-    let media = st
-        .worker
-        .snapshot_map()
-        .get(&WidgetId::Media)
-        .and_then(|snap| {
-            if let WidgetSnapshot::Media(media) = snap {
-                Some(media.clone())
-            } else {
-                None
-            }
-        });
-    let (pinned_kind, folder_path, group_ids) = match &slot.kind {
-        DockItemKind::Pinned(PinnedItem::FolderStack { path, label, .. }) => (
-            OwnedPinnedKind::FolderStack {
-                label: label.clone(),
-            },
-            Some(path.clone()),
-            Vec::new(),
-        ),
-        DockItemKind::Pinned(PinnedItem::AppGroup { desktop_ids, .. }) => {
-            (OwnedPinnedKind::AppGroup, None, desktop_ids.clone())
-        }
-        DockItemKind::Pinned(PinnedItem::Trash) => (OwnedPinnedKind::Trash, None, Vec::new()),
-        DockItemKind::Pinned(PinnedItem::ShowDesktop) => {
-            (OwnedPinnedKind::ShowDesktop, None, Vec::new())
-        }
-        DockItemKind::Pinned(PinnedItem::Launcher) => (OwnedPinnedKind::Launcher, None, Vec::new()),
-        DockItemKind::Pinned(PinnedItem::Expo) => (OwnedPinnedKind::Expo, None, Vec::new()),
-        DockItemKind::Pinned(PinnedItem::Separator) => {
-            (OwnedPinnedKind::Separator, None, Vec::new())
-        }
-        DockItemKind::Pinned(PinnedItem::App { .. }) => (OwnedPinnedKind::App, None, Vec::new()),
-        DockItemKind::RunningApp { .. } => (OwnedPinnedKind::RunningApp, None, Vec::new()),
-    };
-    Some(HoverFill {
-        slot_id: slot.id.clone(),
-        label: slot.label.clone(),
-        icon_name: slot
-            .icon_candidates
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "application-x-executable".to_owned()),
-        desktop_id,
-        app,
-        windows: slot.windows.clone(),
-        recent,
-        all_recent: st.desktop_repo.recent_files(24),
-        folder_path,
-        group_ids,
-        pinned_kind,
-        media,
-    })
-}
-
-fn hover_anchor_for_slot(
-    st: &SharedState,
-    da: &gtk4::DrawingArea,
-    slot_id: &str,
-) -> Option<HoverAnchor> {
-    let monitor = st.last_monitor.as_ref()?.geometry;
-    let win_w = f64::from(da.width().max(1));
-    let win_h = f64::from(da.height().max(1));
-    let packed = pack_sprung_slots(st, win_w, win_h, st.last_widgets_w);
-    let idx = st.slots.iter().position(|slot| slot.id == slot_id)?;
-    let pslot = packed.slots.get(idx)?;
-    let scale = f64::from(st.scale_factor.max(1));
-    let icon_center_x = st.last_dock_rect.x + (pslot.center_main * scale).round() as i32;
-    let icon_center_y = match st.config.position {
-        DockPosition::Bottom => {
-            st.last_dock_rect.y + ((packed.pill_y + packed.pill_h * 0.5) * scale).round() as i32
-        }
-        DockPosition::Left | DockPosition::Right => {
-            st.last_dock_rect.y + (pslot.center_main * scale).round() as i32
-        }
-    };
-    let pill_top_y = st.last_dock_rect.y + (packed.pill_y * scale).round() as i32;
-    let pill_left_x = st.last_dock_rect.x + (packed.pill_x * scale).round() as i32;
-    let pill_right_x =
-        st.last_dock_rect.x + ((packed.pill_x + packed.pill_w) * scale).round() as i32;
-    Some(HoverAnchor {
-        dock_rect: st.last_dock_rect,
-        pill_top_y,
-        pill_left_x,
-        pill_right_x,
-        icon_center_x: match st.config.position {
-            DockPosition::Bottom => icon_center_x,
-            DockPosition::Left | DockPosition::Right => {
-                st.last_dock_rect.x + ((packed.pill_x + packed.pill_h * 0.5) * scale).round() as i32
-            }
-        },
-        icon_center_y,
-        monitor,
-        position: st.config.position,
-    })
 }
 
 #[cfg(test)]
