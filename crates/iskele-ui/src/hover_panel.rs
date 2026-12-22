@@ -7,14 +7,15 @@ use crate::hover_model::{
     window_titles,
 };
 use crate::launcher::{launch_desktop_app, open_path_xdg, open_uri_xdg};
+use crate::wallpaper::WallpaperGlassCache;
 use crate::widget_worker::WidgetWorker;
 use gdk4_x11::X11Surface;
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
 use iskele_core::{
-    DesktopApp, DockPosition, DockShell, MediaPlaybackStatus, MediaSnapshot, RecentFile, Rect,
-    TrashService, WidgetAction, WidgetId, WidgetSnapshot, WindowId, WindowInfo,
+    DesktopApp, DockPosition, DockShell, GlassMode, MediaPlaybackStatus, MediaSnapshot, RecentFile,
+    Rect, TrashService, WidgetAction, WidgetId, WidgetSnapshot, WindowId, WindowInfo,
 };
 use iskele_desktop::{FreedesktopTrash, StackOptions, StackSort, list_folder};
 use iskele_x11::X11Shell;
@@ -27,14 +28,66 @@ const PANEL_WIDTH: i32 = 332;
 const PILL_WIDTH: i32 = 280;
 const HOVER_OPEN_MS: u64 = 280;
 const HOVER_CLOSE_MS: u64 = 180;
-const FLARE_PX: i32 = 18;
-const JOIN_OVERLAP_PX: i32 = 14;
+const FLARE_PX: i32 = 36;
+const JOIN_OVERLAP_PX: i32 = 1;
 const TOP_RADIUS: f64 = 16.0;
 const REVEAL_STEP: f64 = 0.16;
 
 thread_local! {
     static HOVER_PANEL_OPEN: Cell<bool> = const { Cell::new(false) };
     static HOVER_PANEL_HOST: RefCell<Option<HoverPanelHost>> = const { RefCell::new(None) };
+    static HOVER_JOIN_SPAN: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    static DOCK_REDRAW: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// Screen-space horizontal span where the open panel joins the dock.
+#[must_use]
+pub fn hover_join_span() -> Option<(i32, i32)> {
+    HOVER_JOIN_SPAN.with(Cell::get)
+}
+
+/// Slot id of the visible hover panel, if any.
+#[must_use]
+pub fn open_hover_slot() -> Option<String> {
+    HOVER_PANEL_HOST.with(|host| {
+        host.borrow()
+            .as_ref()
+            .and_then(|panel| panel.current_slot.borrow().clone())
+    })
+}
+
+/// Rebuilds the open panel from a fresh dock anchor after a theme or opacity change.
+pub fn refresh_open_hover_panel(anchor: HoverAnchor) {
+    HOVER_PANEL_HOST.with(|host| {
+        if let Some(panel) = host.borrow().as_ref()
+            && panel.window.is_visible()
+        {
+            panel.glass_cache.borrow_mut().invalidate();
+            panel.place(anchor);
+        }
+    });
+}
+
+/// Lets the dock repaint its border when the joined panel opens or closes.
+pub fn set_dock_redraw(redraw: Rc<dyn Fn()>) {
+    DOCK_REDRAW.with(|slot| {
+        *slot.borrow_mut() = Some(redraw);
+    });
+}
+
+fn set_hover_join_span(span: Option<(i32, i32)>) {
+    let changed = HOVER_JOIN_SPAN.with(|cell| {
+        let previous = cell.get();
+        cell.set(span);
+        previous != span
+    });
+    if changed {
+        DOCK_REDRAW.with(|slot| {
+            if let Some(redraw) = slot.borrow().as_ref() {
+                redraw();
+            }
+        });
+    }
 }
 
 /// Hides the hover panel immediately when the setting is turned off.
@@ -66,8 +119,20 @@ pub struct HoverAnchor {
     pub icon_center_y: i32,
     pub monitor: Rect,
     pub position: DockPosition,
-    pub fill: (f64, f64, f64, f64),
-    pub rim: (f64, f64, f64, f64),
+    pub glass: HoverGlass,
+}
+
+/// Dock glass parameters copied onto the hover panel so both surfaces match.
+#[derive(Debug, Clone, Copy)]
+pub struct HoverGlass {
+    pub mode: GlassMode,
+    pub opacity: f64,
+    pub blur_radius: u32,
+    pub dock_bg: (f64, f64, f64),
+    pub border: (f64, f64, f64, f64),
+    pub border_width: f64,
+    pub is_dark: bool,
+    pub scale: i32,
 }
 
 /// Snapshot of dock state used to fill a hover panel.
@@ -143,6 +208,8 @@ pub struct HoverPanelHost {
     pending_slot: Rc<RefCell<Option<String>>>,
     pending_close: Rc<RefCell<Option<glib::SourceId>>>,
     last_anchor: Rc<Cell<Option<HoverAnchor>>>,
+    panel_rect: Rc<Cell<Rect>>,
+    glass_cache: Rc<RefCell<WallpaperGlassCache>>,
     emptied_pill: Rc<Cell<bool>>,
     reveal: Rc<Cell<f64>>,
     reveal_source: Rc<RefCell<Option<glib::SourceId>>>,
@@ -212,6 +279,13 @@ impl HoverPanelHost {
             pending_slot: Rc::new(RefCell::new(None)),
             pending_close: Rc::new(RefCell::new(None)),
             last_anchor: Rc::new(Cell::new(None)),
+            panel_rect: Rc::new(Cell::new(Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            })),
+            glass_cache: Rc::new(RefCell::new(WallpaperGlassCache::default())),
             emptied_pill: Rc::new(Cell::new(false)),
             reveal: Rc::new(Cell::new(1.0)),
             reveal_source: Rc::new(RefCell::new(None)),
@@ -221,7 +295,24 @@ impl HoverPanelHost {
             let Some(anchor) = draw_host.last_anchor.get() else {
                 return;
             };
-            draw_joined_panel(cr, width, height, anchor);
+            let rect = draw_host.panel_rect.get();
+            let wallpaper = if anchor.glass.mode == GlassMode::Glass {
+                // Sample a strip below the panel so the blur at the join matches the dock.
+                let mut sample = rect;
+                if anchor.position == DockPosition::Bottom {
+                    sample.height = sample
+                        .height
+                        .saturating_add(anchor.glass.blur_radius.max(16));
+                }
+                draw_host.glass_cache.borrow_mut().pixbuf_for(
+                    anchor.monitor,
+                    sample,
+                    anchor.glass.blur_radius.max(16),
+                )
+            } else {
+                None
+            };
+            draw_joined_panel(cr, width, height, anchor, wallpaper.as_ref());
         });
 
         let motion = gtk4::EventControllerMotion::new();
@@ -331,6 +422,7 @@ impl HoverPanelHost {
             self.window.set_visible(false);
         }
         HOVER_PANEL_OPEN.with(|flag| flag.set(false));
+        set_hover_join_span(None);
     }
 
     /// Cancels a pending close, used when the pointer returns to the dock.
@@ -1057,8 +1149,14 @@ impl HoverPanelHost {
             return;
         };
         let rect = panel_rect(anchor, full_w, height);
+        self.panel_rect.set(rect);
         let _ = self.shell.move_resize_window(xid, rect);
         let _ = self.shell.raise_dock_window(xid);
+        if anchor.position == DockPosition::Bottom {
+            set_hover_join_span(Some((rect.x, rect.x + full_w)));
+        } else {
+            set_hover_join_span(None);
+        }
         // Keep the dock icons hoverable. The joined silhouette still overlaps the
         // pill visually, but pointer input stays on the panel body above the dock.
         let _ = self
@@ -1126,7 +1224,7 @@ fn apply_join_margins(card: &gtk4::Box, position: DockPosition) {
             card.set_margin_start(FLARE_PX);
             card.set_margin_end(FLARE_PX);
             card.set_margin_top(0);
-            card.set_margin_bottom(FLARE_PX);
+            card.set_margin_bottom(FLARE_PX + 8);
         }
         DockPosition::Left => {
             card.set_margin_start(0);
@@ -1150,6 +1248,8 @@ fn panel_rect(anchor: HoverAnchor, width: i32, height: i32) -> Rect {
             let max_x = (anchor.pill_right_x - width).max(anchor.monitor.x + 8);
             let centered = anchor.icon_center_x - width / 2;
             let x = centered.clamp(min_x, max_x.max(min_x));
+            // Flare feet land on the dock top edge. One pixel of overlap seals
+            // the join without covering the icons.
             let y = anchor.pill_top_y - height + JOIN_OVERLAP_PX;
             (x, y.max(anchor.monitor.y))
         }
@@ -1174,20 +1274,93 @@ fn panel_rect(anchor: HoverAnchor, width: i32, height: i32) -> Rect {
     }
 }
 
-fn draw_joined_panel(cr: &gtk4::cairo::Context, width: i32, height: i32, anchor: HoverAnchor) {
+fn draw_joined_panel(
+    cr: &gtk4::cairo::Context,
+    width: i32,
+    height: i32,
+    anchor: HoverAnchor,
+    wallpaper: Option<&gtk4::gdk_pixbuf::Pixbuf>,
+) {
     let w = f64::from(width.max(1));
     let h = f64::from(height.max(1));
     let flare = f64::from(FLARE_PX);
+    let glass = anchor.glass;
     joined_panel_path(cr, w, h, flare, TOP_RADIUS, anchor.position, true);
-    let (fr, fg, fb, fa) = anchor.fill;
-    cr.set_source_rgba(fr, fg, fb, fa);
-    let _ = cr.fill();
+    cr.save().ok();
+    cr.clip();
+    paint_dock_glass(cr, w, h, glass, wallpaper);
+    cr.restore().ok();
 
     joined_panel_path(cr, w, h, flare, TOP_RADIUS, anchor.position, false);
-    let (rr, rg, rb, ra) = anchor.rim;
-    cr.set_source_rgba(rr, rg, rb, ra);
-    cr.set_line_width(1.2);
+    let (br, bg, bb, ba) = glass.border;
+    cr.set_source_rgba(br, bg, bb, ba);
+    cr.set_line_width(glass.border_width);
     let _ = cr.stroke();
+
+    if glass.mode == GlassMode::Glass {
+        joined_panel_path(cr, w, h, flare, TOP_RADIUS, anchor.position, false);
+        cr.set_source_rgba(1.0, 1.0, 1.0, if glass.is_dark { 0.26 } else { 0.72 });
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+    } else if glass.mode == GlassMode::SemiMatte {
+        joined_panel_path(cr, w, h, flare, TOP_RADIUS, anchor.position, false);
+        cr.set_source_rgba(1.0, 1.0, 1.0, if glass.is_dark { 0.10 } else { 0.35 });
+        cr.set_line_width(0.8);
+        let _ = cr.stroke();
+    }
+}
+
+fn paint_dock_glass(
+    cr: &gtk4::cairo::Context,
+    width: f64,
+    height: f64,
+    glass: HoverGlass,
+    wallpaper: Option<&gtk4::gdk_pixbuf::Pixbuf>,
+) {
+    let (r, g, b) = glass.dock_bg;
+    let opacity = glass.opacity.clamp(0.0, 1.0);
+    match glass.mode {
+        GlassMode::Glass => {
+            if let Some(pixbuf) = wallpaper {
+                let scale = f64::from(glass.scale.max(1));
+                cr.save().ok();
+                cr.scale(1.0 / scale, 1.0 / scale);
+                cr.set_source_pixbuf(pixbuf, 0.0, 0.0);
+                let _ = cr.paint();
+                cr.restore().ok();
+            }
+            let tint_alpha = (opacity * 0.34).clamp(0.14, 0.44);
+            cr.set_source_rgba(r, g, b, tint_alpha);
+            let _ = cr.paint();
+            // The dock highlight peaks on its top edge. Carry that same
+            // highlight into the panel foot so the join does not go dark.
+            let top = if glass.is_dark { 0.26 } else { 0.52 };
+            let sheen = gtk4::cairo::LinearGradient::new(0.0, 0.0, 0.0, height);
+            sheen.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, top);
+            sheen.add_color_stop_rgba(0.32, 1.0, 1.0, 1.0, 0.05);
+            sheen.add_color_stop_rgba(0.78, 1.0, 1.0, 1.0, 0.04);
+            sheen.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, top);
+            let _ = cr.set_source(&sheen);
+            let _ = cr.paint();
+        }
+        GlassMode::SemiMatte => {
+            let alpha = opacity.clamp(0.58, 0.86);
+            cr.set_source_rgba(r, g, b, alpha);
+            let _ = cr.paint();
+            let top = if glass.is_dark { 0.11 } else { 0.26 };
+            let satin = gtk4::cairo::LinearGradient::new(0.0, 0.0, 0.0, height);
+            satin.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, top);
+            satin.add_color_stop_rgba(0.45, 1.0, 1.0, 1.0, 0.0);
+            satin.add_color_stop_rgba(1.0, 1.0, 1.0, 1.0, top);
+            let _ = cr.set_source(&satin);
+            let _ = cr.paint();
+        }
+        GlassMode::Matte => {
+            cr.set_source_rgba(r, g, b, 1.0);
+            let _ = cr.paint();
+        }
+    }
+    let _ = width;
 }
 
 fn joined_panel_path(
@@ -1204,31 +1377,33 @@ fn joined_panel_path(
         DockPosition::Bottom => {
             let left = flare;
             let right = w - flare;
+            let join = h + 0.5;
+            let body_bottom = (h - flare).max(r + 1.0);
+            let cove = (join - body_bottom).max(4.0);
             cr.new_sub_path();
-            cr.move_to(left + r, 0.6);
-            cr.line_to(right - r, 0.6);
+            cr.move_to(left + r, 0.5);
+            cr.line_to(right - r, 0.5);
             cr.arc(right - r, r, r, -std::f64::consts::FRAC_PI_2, 0.0);
-            cr.line_to(right, h - flare);
-            cr.curve_to(
-                right,
-                h - flare * 0.28,
-                w - flare * 0.28,
-                h - 0.6,
-                w - 0.6,
-                h - 0.6,
+            cr.line_to(right, body_bottom);
+            // Concave quarter-circle: the side sweeps out and lands on the dock top.
+            cr.arc_negative(
+                right + cove,
+                body_bottom,
+                cove,
+                std::f64::consts::PI,
+                std::f64::consts::FRAC_PI_2,
             );
             if close_for_fill {
-                cr.line_to(0.6, h - 0.6);
+                cr.line_to(0.5, join);
             } else {
-                cr.move_to(0.6, h - 0.6);
+                cr.move_to(0.5, join);
             }
-            cr.curve_to(
-                flare * 0.28,
-                h - 0.6,
-                left,
-                h - flare * 0.28,
-                left,
-                h - flare,
+            cr.arc_negative(
+                left - cove,
+                body_bottom,
+                cove,
+                std::f64::consts::FRAC_PI_2,
+                0.0,
             );
             cr.line_to(left, r);
             cr.arc(
@@ -1457,20 +1632,29 @@ mod tests {
                 height: 1080,
             },
             position: DockPosition::Bottom,
-            fill: (0.08, 0.10, 0.14, 0.88),
-            rim: (1.0, 1.0, 1.0, 0.22),
+            glass: HoverGlass {
+                mode: GlassMode::Glass,
+                opacity: 0.78,
+                blur_radius: 24,
+                dock_bg: (0.08, 0.10, 0.14),
+                border: (1.0, 1.0, 1.0, 0.22),
+                border_width: 1.0,
+                is_dark: true,
+                scale: 1,
+            },
         }
     }
 
     #[test]
-    fn joined_panel_overlaps_the_dock_top() {
+    fn joined_panel_lands_on_the_dock_top() {
+        let anchor = anchor();
         let (width, height) = panel_window_size(PANEL_WIDTH, 180, DockPosition::Bottom);
         assert_eq!(width, PANEL_WIDTH + FLARE_PX * 2);
         assert_eq!(height, 180 + FLARE_PX);
-        let rect = panel_rect(anchor(), width, height);
+        let rect = panel_rect(anchor, width, height);
         assert_eq!(
             rect.y + i32::try_from(rect.height).unwrap(),
-            920 + JOIN_OVERLAP_PX
+            anchor.pill_top_y + JOIN_OVERLAP_PX
         );
         assert!(rect.x < 500 && rect.x + width > 500);
     }
