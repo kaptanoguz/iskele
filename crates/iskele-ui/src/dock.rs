@@ -488,6 +488,11 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
         draw_dock(cr, width, height, &mut st, &wb_draw.borrow());
     });
 
+    let da_redraw = drawing_area.clone();
+    crate::hover_panel::set_dock_redraw(Rc::new(move || {
+        da_redraw.queue_draw();
+    }));
+
     let hover_panel = Rc::new(HoverPanelHost::new(
         app,
         Rc::clone(&shell),
@@ -543,7 +548,7 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
             st.hovered_slot_id = hit;
         }
         hp_move.cancel_close();
-        if crate::flyouts::has_open_popover() {
+        if crate::flyouts::has_open_popover() || !st.config.animations.hover_panel {
             hp_move.hide_now();
         } else if let Some(slot) = hit_slot.filter(|slot| !slot.is_separator) {
             if let (Some(fill), Some(anchor)) = (
@@ -551,6 +556,8 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
                 hover_anchor_for_slot(&st, &da_move, &slot.id),
             ) {
                 hp_move.hover_slot(fill, anchor);
+            } else {
+                hp_move.schedule_close();
             }
         } else {
             hp_move.schedule_close();
@@ -1746,7 +1753,10 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
     }
     cr.restore().ok();
 
-    // Outer border.
+    // Outer border. Clip first: cairo_clip clears the current path.
+    let (br, bg, bb, ba) =
+        parse_hex_rgba(&theme.palette.dock_border).unwrap_or((1.0, 1.0, 1.0, 0.18));
+    let clipped_join = clip_hover_join_border(cr, st, pill_y, w, h);
     rounded_rect_path(
         cr,
         pill_x + 0.5,
@@ -1755,15 +1765,17 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
         (pill_draw_h - 1.0).max(1.0),
         radius,
     );
-    let (br, bg, bb, ba) =
-        parse_hex_rgba(&theme.palette.dock_border).unwrap_or((1.0, 1.0, 1.0, 0.18));
     cr.set_source_rgba(br, bg, bb, ba);
     cr.set_line_width(theme.tokens.border_width_px.max(1.0));
     let _ = cr.stroke();
+    if clipped_join {
+        cr.restore().ok();
+    }
 
     // Inner specular glass rim for Glass and subtle top hairline for SemiMatte.
     match st.config.appearance.glass_mode {
         GlassMode::Glass => {
+            let clipped_join = clip_hover_join_border(cr, st, pill_y, w, h);
             rounded_rect_path(
                 cr,
                 pill_x + 1.5,
@@ -1775,8 +1787,12 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
             cr.set_source_rgba(1.0, 1.0, 1.0, if is_dark { 0.26 } else { 0.72 });
             cr.set_line_width(1.0);
             let _ = cr.stroke();
+            if clipped_join {
+                cr.restore().ok();
+            }
         }
         GlassMode::SemiMatte => {
+            let clipped_join = clip_hover_join_border(cr, st, pill_y, w, h);
             rounded_rect_path(
                 cr,
                 pill_x + 1.5,
@@ -1788,6 +1804,9 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
             cr.set_source_rgba(1.0, 1.0, 1.0, if is_dark { 0.10 } else { 0.35 });
             cr.set_line_width(0.8);
             let _ = cr.stroke();
+            if clipped_join {
+                cr.restore().ok();
+            }
         }
         GlassMode::Matte => {}
     }
@@ -1853,10 +1872,13 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
             DockPosition::Bottom => {
                 let rest_y = pill_y + (pill_draw_h - packed.effective_base) * 0.5;
                 let grow_up = (icon_px - packed.effective_base).max(0.0);
-                (
-                    pslot.center_main - icon_px * 0.5,
-                    rest_y - grow_up - pslot.lift - bounce,
-                )
+                let mut icon_y = rest_y - grow_up - pslot.lift - bounce;
+                // The joined panel sits on the dock top. Keep magnified icons
+                // inside the pill so they stay visible under that join.
+                if hover_panel_is_open() {
+                    icon_y = icon_y.max(pill_y);
+                }
+                (pslot.center_main - icon_px * 0.5, icon_y)
             }
             DockPosition::Left => {
                 let rest_x = pill_x + (pill_w - packed.effective_base) * 0.5;
@@ -1935,6 +1957,38 @@ fn draw_dock(cr: &cairo::Context, width: i32, height: i32, st: &mut SharedState,
     }
 
     cr.restore().ok();
+}
+
+fn clip_hover_join_border(
+    cr: &cairo::Context,
+    st: &SharedState,
+    pill_y: f64,
+    width: f64,
+    height: f64,
+) -> bool {
+    if st.config.position != DockPosition::Bottom {
+        return false;
+    }
+    let Some((left, right)) = crate::hover_panel::hover_join_span() else {
+        return false;
+    };
+    let scale = f64::from(st.scale_factor.max(1));
+    let local_left = f64::from(left - st.last_dock_rect.x) / scale;
+    let local_right = f64::from(right - st.last_dock_rect.x) / scale;
+    if local_right <= local_left {
+        return false;
+    }
+    cr.save().ok();
+    cr.rectangle(0.0, 0.0, width, height);
+    cr.rectangle(
+        local_left + 1.0,
+        pill_y - 4.0,
+        (local_right - local_left - 2.0).max(1.0),
+        10.0,
+    );
+    cr.set_fill_rule(cairo::FillRule::EvenOdd);
+    cr.clip();
+    true
 }
 
 fn draw_hover_tooltip(cr: &cairo::Context, label: &str, cx: f64, bottom_y: f64, max_w: f64) {
@@ -2451,6 +2505,7 @@ fn apply_updated_config(
         bar.set_placements(&updated.dock_widgets, &worker);
     }
     rebuild_slots(&mut s);
+    crate::hover_panel::sync_hover_panel_enabled(s.config.animations.hover_panel);
     let shell = Rc::clone(&s.shell);
     if let Some(mon) = s.last_monitor.clone()
         && let Some(strip) = s.top_strip.as_mut()
@@ -2461,6 +2516,11 @@ fn apply_updated_config(
         sync_window_geometry(dock_win, xid, &mut s, &wb_rc.borrow(), da, ab);
     }
     da.queue_draw();
+    if let Some(slot_id) = crate::hover_panel::open_hover_slot()
+        && let Some(anchor) = hover_anchor_for_slot(&s, da, &slot_id)
+    {
+        crate::hover_panel::refresh_open_hover_panel(anchor);
+    }
 }
 
 fn open_setup_wizard(
@@ -2753,7 +2813,7 @@ fn poll_visibility(
 }
 
 fn hover_fill_for_slot(st: &SharedState, slot: &DockSlotModel) -> Option<HoverFill> {
-    if slot.is_separator {
+    if slot.is_separator || matches!(slot.kind, DockItemKind::Pinned(PinnedItem::ShowDesktop)) {
         return None;
     }
     let desktop_id = match &slot.kind {
@@ -2847,6 +2907,20 @@ fn hover_anchor_for_slot(
     let pill_left_x = st.last_dock_rect.x + (packed.pill_x * scale).round() as i32;
     let pill_right_x =
         st.last_dock_rect.x + ((packed.pill_x + packed.pill_w) * scale).round() as i32;
+    let theme = st.theme_runtime.theme();
+    let (fr, fg, fb, _) = parse_hex_rgba(&theme.palette.dock_bg).unwrap_or((0.08, 0.10, 0.14, 1.0));
+    let (rr, rg, rb, ra) =
+        parse_hex_rgba(&theme.palette.dock_border).unwrap_or((1.0, 1.0, 1.0, 0.22));
+    let glass = crate::hover_panel::HoverGlass {
+        mode: st.config.appearance.glass_mode,
+        opacity: st.config.appearance.opacity.clamp(0.0, 1.0),
+        blur_radius: st.config.appearance.blur_radius,
+        dock_bg: (fr, fg, fb),
+        border: (rr, rg, rb, ra),
+        border_width: theme.tokens.border_width_px.max(1.0),
+        is_dark: theme.is_dark,
+        scale: st.scale_factor.max(1),
+    };
     Some(HoverAnchor {
         dock_rect: st.last_dock_rect,
         pill_top_y,
@@ -2861,6 +2935,7 @@ fn hover_anchor_for_slot(
         icon_center_y,
         monitor,
         position: st.config.position,
+        glass,
     })
 }
 

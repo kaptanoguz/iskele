@@ -75,12 +75,11 @@ pub enum PinnedKind<'a> {
 #[must_use]
 pub fn classify_hover(input: ClassifyInput<'_>) -> Option<HoverKind> {
     match input.pinned_kind {
-        PinnedKind::Separator => None,
+        PinnedKind::Separator | PinnedKind::ShowDesktop => None,
         PinnedKind::Trash => Some(HoverKind::Trash),
         PinnedKind::FolderStack { .. } => Some(HoverKind::FolderStack),
         PinnedKind::AppGroup => Some(HoverKind::AppGroup),
         PinnedKind::Launcher => Some(HoverKind::Launcher),
-        PinnedKind::ShowDesktop => Some(HoverKind::ShowDesktop),
         PinnedKind::Expo => Some(HoverKind::Expo),
         PinnedKind::App | PinnedKind::RunningApp => Some(classify_app(input)),
     }
@@ -508,6 +507,20 @@ mod tests {
             media_player: None,
         })
         .expect("kind")
+    }
+
+    #[test]
+    fn show_desktop_has_no_hover_panel() {
+        let kind = classify_hover(ClassifyInput {
+            pinned_kind: PinnedKind::ShowDesktop,
+            desktop_id: None,
+            label: "Show Desktop",
+            app: None,
+            wm_class: None,
+            window_titles: &[],
+            media_player: None,
+        });
+        assert_eq!(kind, None);
     }
 
     #[test]

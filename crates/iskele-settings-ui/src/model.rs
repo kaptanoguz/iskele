@@ -364,6 +364,7 @@ define_fields! {
     MaxScale => "max_scale", Number;
     RadiusPx => "radius_px", Number;
     HoverLift => "hover_lift", Toggle;
+    HoverPanel => "hover_panel", Toggle;
     LaunchBounce => "launch_bounce", Toggle;
     RestoreBounce => "restore_bounce", Toggle;
     AttentionBounce => "attention_bounce", Toggle;
@@ -384,7 +385,7 @@ define_fields! {
 }
 
 const _: () = {
-    assert!(FieldId::ALL.len() == 30);
+    assert!(FieldId::ALL.len() == 31);
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -453,6 +454,7 @@ pub(crate) const fn number_spec(field: FieldId) -> Option<NumberSpec> {
         | FieldId::ReserveStrut
         | FieldId::MagnificationEnabled
         | FieldId::HoverLift
+        | FieldId::HoverPanel
         | FieldId::LaunchBounce
         | FieldId::RestoreBounce
         | FieldId::AttentionBounce
@@ -581,6 +583,12 @@ const SIZE_CONTROLS: &[ControlSpec] = &[
         FieldId::HoverLift,
         "Hover lift",
         "Raise an icon while the pointer is over it.",
+        "Animation",
+    ),
+    spec(
+        FieldId::HoverPanel,
+        "Hover panel",
+        "Open the joined panel above a hovered dock icon. Turn this off to keep only hover lift and the name tooltip.",
         "Animation",
     ),
     spec(
@@ -849,6 +857,7 @@ pub(crate) fn choice_labels(field: FieldId, themes: &[ThemeChoice]) -> Vec<Strin
         | FieldId::MaxScale
         | FieldId::RadiusPx
         | FieldId::HoverLift
+        | FieldId::HoverPanel
         | FieldId::LaunchBounce
         | FieldId::RestoreBounce
         | FieldId::AttentionBounce
@@ -888,6 +897,7 @@ pub(crate) fn choice_index(field: FieldId, config: &IskeleConfig, themes: &[Them
         | FieldId::MaxScale
         | FieldId::RadiusPx
         | FieldId::HoverLift
+        | FieldId::HoverPanel
         | FieldId::LaunchBounce
         | FieldId::RestoreBounce
         | FieldId::AttentionBounce
@@ -948,6 +958,7 @@ pub(crate) fn set_choice(
         | FieldId::MaxScale
         | FieldId::RadiusPx
         | FieldId::HoverLift
+        | FieldId::HoverPanel
         | FieldId::LaunchBounce
         | FieldId::RestoreBounce
         | FieldId::AttentionBounce
@@ -973,6 +984,7 @@ pub(crate) fn toggle_value(config: &IskeleConfig, field: FieldId) -> bool {
         FieldId::ReserveStrut => config.geometry.reserve_strut,
         FieldId::MagnificationEnabled => config.magnification.enabled,
         FieldId::HoverLift => config.animations.hover_lift,
+        FieldId::HoverPanel => config.animations.hover_panel,
         FieldId::LaunchBounce => config.animations.launch_bounce,
         FieldId::RestoreBounce => config.animations.restore_bounce,
         FieldId::AttentionBounce => config.animations.attention_bounce,
@@ -1008,6 +1020,7 @@ pub(crate) fn set_toggle(config: &mut IskeleConfig, field: FieldId, value: bool)
         FieldId::ReserveStrut => config.geometry.reserve_strut = value,
         FieldId::MagnificationEnabled => config.magnification.enabled = value,
         FieldId::HoverLift => config.animations.hover_lift = value,
+        FieldId::HoverPanel => config.animations.hover_panel = value,
         FieldId::LaunchBounce => config.animations.launch_bounce = value,
         FieldId::RestoreBounce => config.animations.restore_bounce = value,
         FieldId::AttentionBounce => config.animations.attention_bounce = value,
@@ -1057,6 +1070,7 @@ pub(crate) fn number_value(config: &IskeleConfig, field: FieldId) -> f64 {
         | FieldId::ReserveStrut
         | FieldId::MagnificationEnabled
         | FieldId::HoverLift
+        | FieldId::HoverPanel
         | FieldId::LaunchBounce
         | FieldId::RestoreBounce
         | FieldId::AttentionBounce
@@ -1096,6 +1110,7 @@ pub(crate) fn set_number(config: &mut IskeleConfig, field: FieldId, value: f64) 
         | FieldId::ReserveStrut
         | FieldId::MagnificationEnabled
         | FieldId::HoverLift
+        | FieldId::HoverPanel
         | FieldId::LaunchBounce
         | FieldId::RestoreBounce
         | FieldId::AttentionBounce
@@ -1339,6 +1354,7 @@ mod tests {
             "max_scale",
             "radius_px",
             "hover_lift",
+            "hover_panel",
             "launch_bounce",
             "restore_bounce",
             "attention_bounce",
@@ -1452,6 +1468,7 @@ mod tests {
             FieldId::ReserveStrut,
             FieldId::MagnificationEnabled,
             FieldId::HoverLift,
+            FieldId::HoverPanel,
             FieldId::LaunchBounce,
             FieldId::RestoreBounce,
             FieldId::AttentionBounce,

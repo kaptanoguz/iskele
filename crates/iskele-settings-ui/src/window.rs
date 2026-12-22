@@ -1218,6 +1218,7 @@ fn add_collection(
         | FieldId::MaxScale
         | FieldId::RadiusPx
         | FieldId::HoverLift
+        | FieldId::HoverPanel
         | FieldId::LaunchBounce
         | FieldId::RestoreBounce
         | FieldId::AttentionBounce
