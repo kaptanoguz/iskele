@@ -129,6 +129,8 @@ impl Default for MagnificationConfig {
 #[allow(clippy::struct_excessive_bools)]
 pub struct AnimationConfig {
     pub hover_lift: bool,
+    /// Show the joined hover panel above a dock icon.
+    pub hover_panel: bool,
     pub launch_bounce: bool,
     pub restore_bounce: bool,
     pub attention_bounce: bool,
@@ -139,6 +141,7 @@ impl Default for AnimationConfig {
     fn default() -> Self {
         Self {
             hover_lift: true,
+            hover_panel: true,
             launch_bounce: true,
             restore_bounce: true,
             attention_bounce: true,

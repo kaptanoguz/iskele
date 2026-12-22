@@ -543,7 +543,7 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
             st.hovered_slot_id = hit;
         }
         hp_move.cancel_close();
-        if crate::flyouts::has_open_popover() {
+        if crate::flyouts::has_open_popover() || !st.config.animations.hover_panel {
             hp_move.hide_now();
         } else if let Some(slot) = hit_slot.filter(|slot| !slot.is_separator) {
             if let (Some(fill), Some(anchor)) = (
@@ -551,6 +551,8 @@ pub fn activate_dock_shell(app: &gtk4::Application, initial_config: &IskeleConfi
                 hover_anchor_for_slot(&st, &da_move, &slot.id),
             ) {
                 hp_move.hover_slot(fill, anchor);
+            } else {
+                hp_move.schedule_close();
             }
         } else {
             hp_move.schedule_close();
@@ -2451,6 +2453,7 @@ fn apply_updated_config(
         bar.set_placements(&updated.dock_widgets, &worker);
     }
     rebuild_slots(&mut s);
+    crate::hover_panel::sync_hover_panel_enabled(s.config.animations.hover_panel);
     let shell = Rc::clone(&s.shell);
     if let Some(mon) = s.last_monitor.clone()
         && let Some(strip) = s.top_strip.as_mut()
@@ -2753,7 +2756,7 @@ fn poll_visibility(
 }
 
 fn hover_fill_for_slot(st: &SharedState, slot: &DockSlotModel) -> Option<HoverFill> {
-    if slot.is_separator {
+    if slot.is_separator || matches!(slot.kind, DockItemKind::Pinned(PinnedItem::ShowDesktop)) {
         return None;
     }
     let desktop_id = match &slot.kind {
@@ -2847,6 +2850,10 @@ fn hover_anchor_for_slot(
     let pill_left_x = st.last_dock_rect.x + (packed.pill_x * scale).round() as i32;
     let pill_right_x =
         st.last_dock_rect.x + ((packed.pill_x + packed.pill_w) * scale).round() as i32;
+    let theme = st.theme_runtime.theme();
+    let (fr, fg, fb, _) = parse_hex_rgba(&theme.palette.dock_bg).unwrap_or((0.08, 0.10, 0.14, 1.0));
+    let (rr, rg, rb, ra) =
+        parse_hex_rgba(&theme.palette.dock_border).unwrap_or((1.0, 1.0, 1.0, 0.22));
     Some(HoverAnchor {
         dock_rect: st.last_dock_rect,
         pill_top_y,
@@ -2861,6 +2868,8 @@ fn hover_anchor_for_slot(
         icon_center_y,
         monitor,
         position: st.config.position,
+        fill: (fr, fg, fb, 0.88),
+        rim: (rr, rg, rb, ra.max(0.22)),
     })
 }
 
