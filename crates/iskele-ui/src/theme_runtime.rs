@@ -16,18 +16,15 @@ window.iskele-hover-window {
     background-color: transparent;
 }
 
-.iskele-hover-panel,
-.iskele-hover-panel.iskele-flyout {
-    background: transparent;
-    background-color: transparent;
-    background-image: none;
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
-    padding: 0;
+.iskele-hover-panel {
+    background-color: alpha(@iskele_dock_bg, 0.82);
+    border: 1px solid alpha(@iskele_text_primary, 0.16);
+    border-radius: 16px 16px 10px 10px;
+    box-shadow: 0 10px 28px alpha(#000000, 0.38);
 }
 
 .iskele-hover-pill {
+    border-radius: 999px;
     padding: 2px 6px;
 }
 
